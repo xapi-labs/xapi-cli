@@ -1,4 +1,5 @@
 import { isWorkerBindingName } from './workers-binding-validation.ts';
+import { HttpError } from './client.ts';
 import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { mergeResourceChanges, resourceSyncState, sameResource } from "./workers-resource-sync.ts";
@@ -538,9 +539,12 @@ export async function destroyProjectResource(
       resourceId,
     );
   } catch (error) {
+    const reason = error instanceof HttpError ? `HTTP ${error.status}`
+      : error instanceof Error ? error.message : String(error);
     throw new WorkerProjectConfigError(
       "worker_project_resource_destroy_failed",
-      `Deletion request failed for ${selectedBinding}. The local declaration was removed so it cannot be recreated accidentally; run \`xapi workers resources pull --env ${options.environment}\` to restore desired state before retrying. ${error instanceof Error ? error.message : String(error)}`,
+      `Deletion request failed for ${selectedBinding}. The local declaration was removed so it cannot be recreated accidentally; run \`xapi workers resources pull --env ${options.environment}\` to restore desired state before retrying. ${reason}`,
+      { cause: error },
     );
   }
   return {

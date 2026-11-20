@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { parseYAML } from 'confbox/yaml';
 import { getConfig, requireApiKey } from '../config.ts';
 import { HttpError, isRetryableRequestError } from '../client.ts';
+import { reportApiKeyAccessError } from '../api-key-access-error.ts';
 import { output, err, type OutputFormat } from '../format.ts';
 import { waitForPoll } from '../poll-wait.ts';
 import { providerRequest, object, redactProvider, collectProviderSecrets, legacyFieldNotice, type ProviderObject } from '../provider-client.ts';
@@ -55,11 +56,6 @@ const FLAGS: Record<string, string[]> = {
   submit: ['revision', 'changelog'], review: ['revision'],
   wait: ['revision', 'interval', 'timeout', 'max-attempts'],
 };
-const SCOPES: Record<string, string> = {
-  import: 'service:create',
-  update: 'service:update', submit: 'service:publish', review: 'service:read', wait: 'service:read',
-};
-
 function flag(flags: Record<string, string>, name: string, required = false): string | undefined {
   const value = flags[name];
   if ((required && value === undefined) || value === '' || value === 'true') {
@@ -279,13 +275,15 @@ export async function providerOnboarding(args: string[], flags: Record<string, s
       await waitForPoll(delay, deadline);
     }
   } catch (e) {
+    const suffix = ['import', 'update', 'submit'].includes(command)
+      ? ' No automatic retry was made. Inspect provider list/get/review before retrying.'
+      : '';
+    reportApiKeyAccessError(e, `provider ${command} failed`, { suffix });
     let message: string;
     if (e instanceof HttpError) {
       // Server errors may echo request bodies (including truncated credentials).
       message = `HTTP ${e.status}`;
-      if (e.status === 403) message += `: requires ${SCOPES[command]}; check key permissions, service ownership, and IP restrictions in the xAPI Console`;
-      else if (e.status === 401) message += ': invalid or expired API key';
-      else if (e.status === 400) message += ': request rejected; check spec-rules, configuration, and revision state';
+      if (e.status === 400) message += ': request rejected; check spec-rules, configuration, and revision state';
       else if (e.status === 409 && /"code"\s*:\s*"REVISION_NOT_EDITABLE"/.test(e.message)) {
         message += ': revision is not editable. Only DRAFT or PREVIEW can be updated; use a working revision for changes to a published API';
       }

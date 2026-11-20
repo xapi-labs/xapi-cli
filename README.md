@@ -69,6 +69,25 @@ export XAPI_KEY=sk-xxx
 xapi-to config health
 ```
 
+For an existing xAPI account, create a Caller or Developer key in the xAPI
+Console and select which resources it can manage. Developer is the starting
+template for API service management. Both templates include normal Worker
+permissions, subject to the key's Worker scope. Enable **Export Worker data**
+separately when needed. Check the services and Workers visible to your active key:
+
+```bash
+xapi-to provider list --format table
+xapi-to workers list --format table
+```
+
+On scoped Provider, Workers, Skill, and earnings requests, a structured
+`API_KEY_SCOPE_MISSING` error identifies the permission in `requiredPermission`
+when the server provides a recognized permission. `API_KEY_IP_NOT_ALLOWED`
+points to the key's IP allowlist. For a generic 403, check the active key's
+permissions, resource ownership and scope, and source IP. A 404 can also mean
+the active key cannot access that resource. Use `--format json` for structured
+errors on stderr.
+
 ## Usage
 
 ```

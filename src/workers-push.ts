@@ -177,8 +177,9 @@ export class WorkerPushError extends Error {
   constructor(
     message: string,
     public readonly recovery: Record<string, unknown> = {},
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "WorkerPushError";
   }
 }
@@ -1157,6 +1158,8 @@ export async function pushWorkerProject(
       error instanceof Error
         ? error.message
         : "Unable to create or read Worker",
+      undefined,
+      { cause: error },
     );
   }
   const linkedProject = loadWorkerProject(project.rootDir, project.configPath);
@@ -1313,7 +1316,7 @@ export async function pushWorkerProject(
         nativeReceipts: [...nativeReceipts, ...(error instanceof NativeDeploymentError ? error.completed : [])],
         ...(error instanceof NativeDeploymentError ? { failedPhase: error.phase } : {}),
         ...error.recovery,
-      });
+      }, { cause: error });
     }
     throw new WorkerPushError(
       error instanceof Error ? error.message : "Preview push failed",
@@ -1325,6 +1328,7 @@ export async function pushWorkerProject(
         ...(error instanceof NativeDeploymentError ? { failedPhase: error.phase } : {}),
         recovery: `xapi workers plan --env preview`,
       },
+      { cause: error },
     );
   }
 }

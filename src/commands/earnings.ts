@@ -3,7 +3,8 @@
  * directly instead of exchanging the key for a broad JWT session.
  */
 
-import { request } from '../client.ts';
+import { HttpError, request } from '../client.ts';
+import { reportApiKeyAccessError } from '../api-key-access-error.ts';
 import {
   getConfig,
   requireApiKey,
@@ -124,6 +125,7 @@ export async function earnings(
       'Valid commands: summary, list, transfer.',
     );
   } catch (e: any) {
-    err('earnings request failed', e.message);
+    reportApiKeyAccessError(e, 'earnings request failed');
+    err('earnings request failed', e instanceof HttpError ? `HTTP ${e.status}` : e.message);
   }
 }
