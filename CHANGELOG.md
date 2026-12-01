@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.4](https://github.com/xapi-labs/xapi-cli/compare/v0.3.3...v0.3.4) (2026-12-01)
+
+
+### Documentation
+
+* **provider:** list --preview on get, get-batch and categories ([9bf60d1](https://github.com/xapi-labs/xapi-cli/commit/9bf60d1ab7ad40f9e06be17291cb58d80e83ff61))
+* **provider:** release the preview lifecycle wording ([a0a6e0c](https://github.com/xapi-labs/xapi-cli/commit/a0a6e0c7b5292ae664fc87547d426e76e55cf7a7))
+* **provider:** rename lifecycle sandbox state to preview ([51cd9ef](https://github.com/xapi-labs/xapi-cli/commit/51cd9efe9594d7037798e9bee61d63573ff25f72))
+* **provider:** rename the lifecycle sandbox state to preview ([f82236a](https://github.com/xapi-labs/xapi-cli/commit/f82236ac44729db6b0a9b8758e8de2948907668d))
+
 ## [0.3.3](https://github.com/xapi-labs/xapi-cli/compare/v0.3.2...v0.3.3) (2026-11-27)
 
 
