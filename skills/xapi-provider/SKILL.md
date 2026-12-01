@@ -119,6 +119,29 @@ npx xapi-to provider revision start <service-id> <major>
 npx xapi-to provider major create <service-id>
 ```
 
+To delist one endpoint, set `delisted: true` on it in a working revision and
+publish. `x-xapi-delisted: true` in OpenAPI only applies to endpoints an import
+creates; re-importing keeps an existing endpoint's state, so use the patch below.
+If delisting is the revision's only change, it skips the upstream review test;
+other pending edits in the same working revision are still reviewed. Callers
+then get `410 EndpointDelisted` (host calls and Actions), and the endpoint
+leaves docs, Marketplace and Tools. Set it back to `false` and
+publish to restore it; delete the endpoint instead only to remove it for good.
+For TIME_RENTAL, delist only the CREATE endpoint: submission rejects a delisted
+TERMINATE or STATUS endpoint because open rentals could no longer be stopped.
+SANDBOX endpoints cannot be delisted one by one (submission returns
+`SANDBOX_ENDPOINT_DELISTED`); remove a size from `sandboxConfig.offerings` instead.
+With merge mode, the patch carries only the endpoint ID from the working
+revision (`currentVersion.endpoints` after `provider get`):
+
+```bash
+echo '{"endpoints":[{"id":"ENDPOINT_ID","delisted":true}]}' > delist.json
+npx xapi-to provider update <service-id> --revision <working-revision-id> --file delist.json
+```
+
+The old names `hidden` / `x-xapi-hidden` are rejected with HTTP 400; use
+`delisted` / `x-xapi-delisted`.
+
 ## Marketplace content and usage Skill
 
 Update service-card content separately from the version contract:
@@ -199,6 +222,11 @@ npx xapi-to provider deprecate <service-id> <major>
 npx xapi-to provider restore <service-id> <major>
 ```
 
+`deprecate` on the default major is refused with `409
+DEFAULT_MAJOR_HAS_LIVE_MAJORS` while another major is live: run `default-major`
+to a live major first. Deprecating the only live major pauses the whole service.
+A deprecated major answers `410 MajorVersionDelisted` to `X-Xapi-Version` calls.
+
 Do not automatically retry an ambiguous rollback response. Read `versions` and
 `review` first. Deletion requires both `service:delete` and the explicit service
 name or ID:
@@ -241,3 +269,15 @@ or prove upstream health. Dedicated CLI readiness support is still pending.
 
 Scope and ownership are independent. A key with a scope cannot manage another
 provider's service or Skill.
+
+An owner can also limit a key to selected services. That key lists only those
+services, gets `404 API service not found` for any other service, and adds each
+service it creates to its own selection.
+
+A missing permission returns `403` with `code: API_KEY_SCOPE_MISSING`,
+`requiredPermission`, and `grantedBy` (the console permission groups that
+include it). Report `requiredPermission` to the user. Only the owner, logged in
+to the xAPI console with a full account login, can change a key's permissions,
+service selection, IP allowlist, or limit; a session obtained by logging in
+with an API Key cannot. The console's Developer template covers the operations
+above except rollback and deletion.

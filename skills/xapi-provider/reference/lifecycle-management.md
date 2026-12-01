@@ -6,13 +6,15 @@ Use the commands here instead of constructing management requests yourself.
 ## Service and revision states
 
 Creating a service with a non-empty `endpoints` list starts its v1 revision in
-`SANDBOX`, including `provider import` and `provider create --file`. An empty
-service starts in `DRAFT`; saving a valid contract moves it to `SANDBOX`.
+`PREVIEW`, including `provider import` and `provider create --file`. An empty
+service starts in `DRAFT`; saving a valid contract moves it to `PREVIEW`.
+Older backends report `PREVIEW` as `SANDBOX` and revision labels as `sandbox`;
+treat them as the same state.
 Read the returned state: older deployed backends may still create `DRAFT` even
 with endpoints, in which case save the contract once before submitting.
 Publishing moves it to `IN_REVIEW`. A passing
 review produces an immutable `PUBLISHED` revision. A failed review returns the
-revision to `SANDBOX`; an uncertain review may wait for human review. A service
+revision to `PREVIEW`; an uncertain review may wait for human review. A service
 can also become `SUSPENDED` after publication.
 
 Use these reads to determine current state and IDs:
@@ -35,7 +37,31 @@ published revision is not necessarily serving. The legacy revision `status`
 field is not the routing truth.
 
 `revision start` may return an existing working revision, including one already
-in review. Only `DRAFT` and `SANDBOX` are editable; inspect state before writing.
+in review. Only `DRAFT` and `PREVIEW` are editable; inspect state before writing.
+
+## Self-test a preview service
+
+The owner can call their own `PREVIEW` service for free, rate-limited, before
+submitting it. Preview services are hidden from Action discovery and execution
+by default; pass `--preview` to opt in:
+
+```bash
+npx xapi-to search "<service name>" --preview
+npx xapi-to list --service-id <service-id> --preview
+npx xapi-to get <action-id> --preview
+npx xapi-to call <action-id> --preview --input '{"key":"value"}'
+```
+
+The flag sends the query `include_preview=true` on `list`, `search`,
+`categories` and `services`, and the body field `include_preview: true` on
+`get`/`get-batch` (`POST /v1/actions/batch`) and `call` (`POST
+/v1/actions/execute`). Without the flag the field is not sent. Direct Gateway calls to a
+preview service need no flag. Any of the owner's API keys works; the former
+key-level `allowSandbox` permission no longer exists and is ignored if sent.
+Other users receive 404 (platform admins excepted). Preview responses carry `X-XAPI-Billing: preview`
+(older backends: `sandbox`), and their usage records have `isPreviewCall: true`
+(older field `isSandboxCall`). A free preview call still spends real upstream
+supplier credits.
 
 Use the major and working `revision` number from the overview to read its
 contract, for example v1.4 for major 1, revision 4:
@@ -312,6 +338,26 @@ npx xapi-to provider default-major <service-id> <major>
 npx xapi-to provider deprecate <service-id> <major>
 npx xapi-to provider restore <service-id> <major>
 ```
+
+Deprecating a non-default major takes only that major offline; the service stays
+active. Deprecating the default major pauses the whole service, so it is allowed
+only when no other major is live. Otherwise the API returns `409
+DEFAULT_MAJOR_HAS_LIVE_MAJORS` with `liveMajors`; switch the default to one of
+them first, then deprecate. Calls that pin a deprecated major with
+`X-Xapi-Version` get `410 MajorVersionDelisted`.
+
+To delist a single endpoint without touching the major, set `delisted: true` on
+it in a working revision and publish (`x-xapi-delisted: true` in OpenAPI only
+applies to endpoints an import creates). A delist-only revision skips the
+upstream review test, and callers get `410 EndpointDelisted`; publishing
+`delisted: false` restores it. TIME_RENTAL
+groups may delist CREATE only. A revision with a delisted TERMINATE or STATUS
+endpoint fails submission readiness with `RENTAL_LIFECYCLE_DELISTED`. If a revision
+already in review has this configuration, it cannot take traffic. Automatic
+review returns it for edits. A manual approval is rejected and the reviewer can
+send it back. Restore the affected routes in the editable revision and submit
+again. A rollback that would activate that revision also returns
+`400 RENTAL_LIFECYCLE_DELISTED`.
 
 Read `versions` after an ambiguous write. Delete only when the user intends to
 remove the service and has identified it by name or ID:
