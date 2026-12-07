@@ -13,7 +13,7 @@ const MOCK_JWT = 'eyJhbGciOiJIUzI1NiJ9.mock.token';
 const MOCK_KEY_ID = 'key-uuid-1234';
 
 const mockKeys = [
-  { id: MOCK_KEY_ID, name: 'default', keyPreview: 'sk-abc1****z456', oauthEnabled: false, createdAt: '2026-01-01' },
+  { id: MOCK_KEY_ID, name: 'default', keyPreview: 'sk-abc1****z456', oauthEnabled: true, createdAt: '2026-01-01' },
 ];
 
 const mockProviders = [
@@ -64,13 +64,11 @@ describe('oauth commands', () => {
 
   describe('oauthBind', () => {
     let listKeysSpy: ReturnType<typeof spyOn>;
-    let enableOAuthSpy: ReturnType<typeof spyOn>;
     let listProvidersSpy: ReturnType<typeof spyOn>;
     let initiateOAuthSpy: ReturnType<typeof spyOn>;
 
     beforeEach(() => {
       listKeysSpy = spyOn(client, 'listKeys').mockResolvedValue(mockKeys as any);
-      enableOAuthSpy = spyOn(client, 'enableOAuthForKey').mockResolvedValue({ success: true, message: 'ok' });
       listProvidersSpy = spyOn(client, 'listOAuthProviders').mockResolvedValue(mockProviders as any);
       initiateOAuthSpy = spyOn(client, 'initiateOAuth').mockResolvedValue({
         authorizationUrl: 'https://twitter.com/oauth/authorize?state=abc',
@@ -80,29 +78,29 @@ describe('oauth commands', () => {
 
     afterEach(() => {
       listKeysSpy.mockRestore();
-      enableOAuthSpy.mockRestore();
       listProvidersSpy.mockRestore();
       initiateOAuthSpy.mockRestore();
     });
 
-    it('full bind flow: login → listKeys → enableOAuth → listProviders → initiate', async () => {
+    it('starts authorization for a key with OAuth already enabled', async () => {
       await oauthBind([], {});
 
       expect(loginSpy).toHaveBeenCalledWith(MOCK_API_KEY, expect.any(String));
       expect(listKeysSpy).toHaveBeenCalledWith(MOCK_JWT, expect.any(String));
-      expect(enableOAuthSpy).toHaveBeenCalledWith(MOCK_KEY_ID, MOCK_API_KEY, MOCK_JWT, expect.any(String));
       expect(listProvidersSpy).toHaveBeenCalled();
       expect(initiateOAuthSpy).toHaveBeenCalledWith(MOCK_KEY_ID, 'prov-1', MOCK_JWT, expect.any(String), undefined);
     });
 
-    it('skips enableOAuth if already enabled', async () => {
+    it('directs first-time setup to the console without starting authorization', async () => {
       listKeysSpy.mockResolvedValue([
-        { ...mockKeys[0], oauthEnabled: true },
+        { ...mockKeys[0], oauthEnabled: false },
       ] as any);
 
-      await oauthBind([], {});
+      await expect(oauthBind([], {})).rejects.toThrow('err called');
 
-      expect(enableOAuthSpy).not.toHaveBeenCalled();
+      expect(errSpy).toHaveBeenCalledWith('oauth bind failed', expect.stringContaining('Limits and access, and choose Enable OAuth'));
+      expect(listProvidersSpy).not.toHaveBeenCalled();
+      expect(initiateOAuthSpy).not.toHaveBeenCalled();
     });
 
     it('fails when current API key cannot be matched among multiple keys', async () => {
@@ -113,7 +111,6 @@ describe('oauth commands', () => {
 
       await expect(oauthBind([], {})).rejects.toThrow('err called');
 
-      expect(enableOAuthSpy).not.toHaveBeenCalled();
       expect(initiateOAuthSpy).not.toHaveBeenCalled();
       expect(errSpy).toHaveBeenCalledWith('oauth bind failed', expect.stringContaining('was not found'));
     });
@@ -121,10 +118,10 @@ describe('oauth commands', () => {
     it('uses the key suffix to disambiguate records sharing the same prefix', async () => {
       listKeysSpy.mockResolvedValue([
         { id: 'wrong', name: 'wrong', keyPreview: 'sk-abc1****0000', oauthEnabled: false },
-        { ...mockKeys[0], keyPreview: 'sk-abc1****z456' },
+        mockKeys[0],
       ] as any);
       await oauthBind([], {});
-      expect(enableOAuthSpy).toHaveBeenCalledWith(MOCK_KEY_ID, MOCK_API_KEY, MOCK_JWT, expect.any(String));
+      expect(initiateOAuthSpy).toHaveBeenCalledWith(MOCK_KEY_ID, 'prov-1', MOCK_JWT, expect.any(String), undefined);
     });
 
     it('does not fall back to a sole mismatched modern key preview', async () => {
@@ -132,7 +129,7 @@ describe('oauth commands', () => {
         { id: 'wrong', name: 'wrong', keyPreview: 'sk-abc1****0000', oauthEnabled: false },
       ] as any);
       await expect(oauthBind([], {})).rejects.toThrow('err called');
-      expect(enableOAuthSpy).not.toHaveBeenCalled();
+      expect(initiateOAuthSpy).not.toHaveBeenCalled();
     });
 
     it('rejects a bare --scopes flag before any network request', async () => {

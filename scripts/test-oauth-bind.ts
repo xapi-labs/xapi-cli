@@ -7,7 +7,7 @@
  *
  * 环境变量:
  *   XAPI_API_HOST   后端地址 (默认: localhost:3033)
- *   XAPI_KEY    使用已有 API Key（不填则自动注册新账号）
+ *   XAPI_KEY        已在控制台启用 OAuth 的测试 Key
  *   PROVIDER        OAuth provider 名称 (默认: twitter)
  */
 
@@ -15,14 +15,12 @@ import { spawnSync } from 'child_process';
 import {
   loginWithApiKey,
   listKeys,
-  enableOAuthForKey,
   listOAuthProviders,
   initiateOAuth,
   listOAuthBindings,
 } from '../src/client.ts';
 
 const API_HOST = process.env.XAPI_API_HOST || 'localhost:3033';
-const BASE_URL = `http://${API_HOST}`;
 const PROVIDER = (process.env.PROVIDER || 'twitter').toLowerCase();
 
 function openBrowser(url: string) {
@@ -40,22 +38,9 @@ async function main() {
   sep();
 
   // 1. API Key
-  let apiKey = process.env.XAPI_KEY || '';
+  const apiKey = process.env.XAPI_KEY;
   if (!apiKey) {
-    log('未设置 XAPI_KEY，正在注册新账号...');
-    const res = await fetch(`${BASE_URL}/api/auth/register`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-    });
-    if (!res.ok) {
-      console.error(`  ✗ 注册失败: HTTP ${res.status}`);
-      process.exit(1);
-    }
-    const data = await res.json() as any;
-    apiKey = data.apiKey;
-    log(`新账号 API Key: ${apiKey}`);
-  } else {
-    log(`使用已有 API Key: ${apiKey.slice(0, 14)}...`);
+    throw new Error('请设置 XAPI_KEY，使用已在控制台开启 OAuth 的测试 Key。');
   }
 
   // 2. Login
@@ -79,11 +64,9 @@ async function main() {
   const keyId = keyRecord.id;
   log(`Key ID: ${keyId}`);
 
-  // 4. Enable OAuth
+  // 4. Check whether the key is ready
   if (!keyRecord.oauthEnabled) {
-    log('开启 OAuth...');
-    await enableOAuthForKey(keyId, apiKey, jwt, API_HOST);
-    log('OAuth 已开启');
+    throw new Error('请先在对应环境的控制台用原 Key 开启 OAuth，再重新运行。');
   }
 
   // 5. Find provider

@@ -894,6 +894,10 @@ required to use a platform-provided public address.
 
 Bind third-party OAuth accounts (e.g. Twitter) to your API key.
 
+If OAuth is disabled for the current key, sign in to the xAPI Console and open
+**API Keys → Limits and access → Enable OAuth** for that key. Enter the original
+API key in the console, then retry `xapi-to oauth bind`.
+
 ```bash
 xapi-to oauth bind --provider twitter                   # bind Twitter account
 xapi-to oauth providers                                 # inspect current providers/default scopes
