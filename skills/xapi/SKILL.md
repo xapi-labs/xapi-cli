@@ -297,7 +297,7 @@ npx xapi-to oauth status
 npx xapi-to oauth unbind <binding-id>
 ```
 
-In an interactive terminal, `oauth bind` can prompt for scopes, opens the browser, and waits up to five minutes. If you pass `--scopes`, include every read/write scope required by the current provider schema instead of copying a stale minimal list. In non-interactive/agent mode it returns `status: "pending"` and `authorizationUrl`; present that URL to the user, then check `oauth status`. If `call` fails with an OAuth/authorization error, inspect `oauth status` before starting a new binding.
+In a terminal, `oauth bind` can prompt for scopes, opens the browser, and waits up to five minutes. Use all scopes required by the provider when passing `--scopes`. In agent mode, show the returned `authorizationUrl` to the user, then check `oauth status`. If OAuth is disabled for the key, direct the user to **API Keys → Limits and access → Enable OAuth** in the xAPI Console to enter their original key before retrying. If an API call reports an OAuth error, check `oauth status` before starting a new binding.
 
 ## Account Management
 
