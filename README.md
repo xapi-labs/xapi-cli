@@ -50,7 +50,7 @@ npx skills add xapi-labs/xapi-cli --skill xapi-workers
 ```bash
 # 1. Register a new account (apiKey saved automatically)
 xapi-to register
-# Open the returned private bindUrl to upgrade the virtual account through Twitter OAuth
+# Open the returned private bindUrl to choose an available OAuth sign-in method and upgrade the same virtual account
 
 # 1b. Or register with an inviter's referral code (please replace xapito to your referral code)
 xapi-to register --referral-code xapito

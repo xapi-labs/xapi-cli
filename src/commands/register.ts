@@ -2,7 +2,7 @@
  * register command: create a new user account
  *
  * POST /auth/register — no auth required
- * Returns apiKey (shown once), referralCode, and the Twitter OAuth account-bind URL
+ * Returns apiKey (shown once), referralCode, and a private OAuth account-upgrade URL
  * Automatically saves apiKey to ~/.xapi/config.json
  *
  * Optional referral code (please replace xapito to the actual referral code):
@@ -22,10 +22,13 @@ interface RegisterResponse {
   user: { id: string; accountType: string };
 }
 
-export const REGISTER_HELP = `xapi-to register - Create a new xAPI account
+export const REGISTER_HELP = `xapi-to register - Create a virtual xAPI account
 
 USAGE
   xapi-to register [referral-code] [flags]
+
+Open the returned private bindUrl to choose an available sign-in method and
+upgrade the same account. The link contains your API key. Keep it private.
 
 FLAGS
   --referral-code <code>    Submit an inviter's referral code
