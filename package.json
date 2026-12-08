@@ -1,6 +1,6 @@
 {
   "name": "xapi-to",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Agent-friendly CLI for xapi - discover and call capabilities and APIs",
   "type": "module",
   "bin": {
