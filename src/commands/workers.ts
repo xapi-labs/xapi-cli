@@ -82,8 +82,8 @@ INSPECTION AND OPERATIONS
     [--config PATH] [--export-id ID] (resume an existing job; poll at most 600s)
   r2 export [worker-id] --env preview|production --binding NAME --output fresh-directory
     [--config PATH] (live object listing, private manifest.jsonl; up to 4 downloads)
-    Requires workers:read for metadata plus separate workers:data:read for data.
-    Management read/write does not imply data access. Fresh output only.
+    Requires workers:write, or workers:read plus workers:data:read (read-only backup).
+    workers:read alone cannot export. Fresh output only.
   d1 migrations plan --binding NAME --env preview|production [--config PATH]
   d1 migrations apply --binding NAME --env preview|production [--config PATH]
     plan lists local SQL only; apply explicitly changes the selected remote D1.
@@ -275,8 +275,8 @@ SECRET FLAGS
 
 AUTHORIZATION
   API keys need workers:read for reads and workers:write for mutations.
-  D1/R2 exports need workers:read for binding metadata plus workers:data:read.
-  The independent workers:data:read scope is not implied by workers:read/write.
+  D1/R2 exports need workers:write, or workers:read plus workers:data:read.
+  workers:write includes export because a deployed Worker can read its bindings.
   XAPI_KEY overrides XAPI_API_KEY and ~/.xapi/config.json.
 
 EXAMPLES
