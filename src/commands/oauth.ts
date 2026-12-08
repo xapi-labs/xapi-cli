@@ -4,7 +4,7 @@
  * Flow for `xapi-to oauth bind [--provider twitter]`:
  *  1. Login with current API key → get JWT
  *  2. List API keys → find the one matching the current key preview
- *  3. Enable OAuth on the key if not already (POST /keys/:id/enable-oauth)
+ *  3. If OAuth is disabled, guide the user to enable it in the console
  *  4. List OAuth providers → find the requested provider
  *  5. Interactive scope selection (TTY) or --scopes flag
  *  6. POST /oauth/authorize → get authorizationUrl
@@ -19,7 +19,6 @@ import { XAPI_API_HOST, getConfig, requireApiKey } from '../config.ts';
 import { sessionToken } from '../session.ts';
 import {
   listKeys,
-  enableOAuthForKey,
   listOAuthProviders,
   initiateOAuth,
   listOAuthBindings,
@@ -218,7 +217,7 @@ async function findCurrentKeyRecord(
   if (match) return match;
   // Preserve compatibility with a sole legacy record that did not use the
   // prefix****suffix preview format. Never fall back from a mismatched modern
-  // preview, which could enable OAuth on the wrong key.
+  // preview, which could select the wrong key.
   if (keys.length === 1 && !keys[0].keyPreview.includes('****')) return keys[0];
   throw new Error(
     `Current API key (${prefix}...) was not found in your account keys. Run "xapi-to config set apiKey=<key>" with a valid key before binding OAuth.`,
@@ -360,6 +359,9 @@ COMMANDS
   unbind <binding-id>        Remove an OAuth binding
   providers                  List available OAuth providers
 
+If OAuth is disabled for the current key, sign in to the xAPI Console and
+enable OAuth for that key under API Keys > Limits and access. Then retry bind.
+
 FLAGS
   --provider <name>          OAuth provider (default: twitter)
   --scopes <scopes>          Space-separated scopes (skips interactive selection)
@@ -404,9 +406,16 @@ export async function oauthBind(args: string[], flags: Record<string, string>) {
     // 2. Find the API key record
     const keyRecord = await findCurrentKeyRecord(apiKey, jwtToken);
 
-    // 3. Enable OAuth on the key if needed
+    // Enabling OAuth on an existing key requires a full console login.
     if (!keyRecord.oauthEnabled) {
-      await enableOAuthForKey(keyRecord.id, apiKey, jwtToken, XAPI_API_HOST);
+      const consoleLocation = XAPI_API_HOST === 'api.xapi.to'
+        ? 'https://www.xapi.to/console?page=keys'
+        : 'the xAPI Console for ' + XAPI_API_HOST;
+      throw new Error(
+        'OAuth is disabled for this API key. Sign in to ' + consoleLocation + ', ' +
+        'open this key under API Keys > Limits and access, and choose Enable OAuth. ' +
+        'Enter the original key in the console, then retry xapi-to oauth bind.',
+      );
     }
 
     // 4. Find the requested OAuth provider
