@@ -118,6 +118,23 @@ both headers exactly once on identity-aware routes. Keep subjects and the
 credential server-side and out of public responses. The customer continues to
 call with their regular xAPI Key.
 
+Saving or publishing a revision with forwarding on returns
+`CALLER_IDENTITY_UNAVAILABLE` unless the service uses HTTP proxy access, every
+base URL is HTTPS on one origin without credentials, query string or fragment,
+and every endpoint is synchronous HTTP: no streaming, asynchronous mode or
+WebSocket, no `PER_TOKEN`, `SANDBOX` or `TIME_RENTAL` billing, and no
+`userOAuthProviderId`. If the message says forwarding is not configured in this
+environment, stop and tell the user; do not change the contract to avoid it.
+The service-level `provider update <service-id>` rejects the field, so always
+change it on a revision.
+
+The diff summary shows the change as `callerIdentityForwarding` with `before`
+and `after`. A revision whose only change is this setting publishes without an
+upstream test. When forwarding is on and the revision also changes the
+upstream, contract or authentication, it publishes and is marked for a spot
+check afterward, because the review key cannot exercise identity-aware
+endpoints; read it with `provider review <service-id> <revision-id>`.
+
 To turn forwarding off, set `--forward-caller-identity off` on a working
 revision and publish it. A JSON patch can also set
 `"forwardCallerIdentity": false`. The gateway keeps stripping both reserved
