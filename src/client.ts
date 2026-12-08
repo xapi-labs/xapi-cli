@@ -1195,22 +1195,6 @@ export async function listKeys(jwtToken: string, apiHost: string) {
   );
 }
 
-export async function enableOAuthForKey(
-  keyId: string,
-  plaintextKey: string,
-  jwtToken: string,
-  apiHost: string,
-) {
-  return request<{ success: boolean; message: string }>(
-    `${scheme(apiHost)}://${apiHost}/api/keys/${keyId}/enable-oauth`,
-    {
-      method: 'POST',
-      headers: jwtHeaders(jwtToken),
-      body: JSON.stringify({ plaintextKey }),
-    },
-  );
-}
-
 export interface ScopeDefinition {
   scope: string;
   label: string;
