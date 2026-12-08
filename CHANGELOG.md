@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.5](https://github.com/xapi-labs/xapi-cli/compare/v0.3.4...v0.3.5) (2026-12-08)
+
+
+### Features
+
+* **provider:** manage user identity forwarding on working revisions ([3de032b](https://github.com/xapi-labs/xapi-cli/commit/3de032ba8d210fc0557de3b10bae52ec32a6bac5))
+* **provider:** promote caller identity forwarding to staging ([609dfa2](https://github.com/xapi-labs/xapi-cli/commit/609dfa25ee7b3c8599a8c5bd35526b7404b31287))
+
+
+### Documentation
+
+* **skill:** state caller identity requirements and review behavior ([72b8565](https://github.com/xapi-labs/xapi-cli/commit/72b8565b77937229f97922b17e6d7e736357cb6c))
+
 ## [0.3.4](https://github.com/xapi-labs/xapi-cli/compare/v0.3.3...v0.3.4) (2026-12-08)
 
 
