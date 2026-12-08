@@ -2,7 +2,6 @@ import { HttpError } from './client.ts';
 import { err } from './format.ts';
 
 const permissions = new Set([
-  'agent:runtime',
   'workers:read', 'workers:write', 'workers:data:read',
   'service:read', 'service:create', 'service:update', 'service:publish',
   'service:rollback', 'service:delete', 'version:create',
@@ -15,7 +14,7 @@ function scopeHint(permission: string | undefined): string {
     return 'In the xAPI Console, enable Submit API services for review (service:publish) on the active API key.';
   }
   if (permission === 'workers:data:read') {
-    return 'In the xAPI Console, enable Export Worker data (workers:data:read) separately and check that the key can access the selected Worker.';
+    return 'In the xAPI Console, enable Manage Worker (workers:write), or Export Worker data (workers:data:read) for a read-only backup key, and check that the key can access the selected Worker.';
   }
   if (permission) {
     return `In the xAPI Console, enable ${permission} on the active API key.`;

@@ -71,9 +71,8 @@ xapi-to config health
 
 For an existing xAPI account, create a Caller or Developer key in the xAPI
 Console and select which resources it can manage. Developer is the starting
-template for API service management. Both templates include normal Worker
-permissions, subject to the key's Worker scope. Enable **Export Worker data**
-separately when needed. Check the services and Workers visible to your active key:
+template for API service management. Both templates include Worker management,
+which also allows D1/R2 export, subject to the key's Worker scope. Check the services and Workers visible to your active key:
 
 ```bash
 xapi-to provider list --format table

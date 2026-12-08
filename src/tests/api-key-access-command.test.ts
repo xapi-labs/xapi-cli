@@ -77,7 +77,7 @@ for (const { args, permission, path, hint } of cases) {
   });
 }
 
-test('Worker data export reports its separate permission while retaining partial export details', async () => {
+test('Worker data export explains both ways to grant export while retaining partial export details', async () => {
   const result = await runCommand([
     'workers', 'd1', 'export', workerId, '--env', 'preview', '--binding', 'DB', '--output', 'backup.sql',
   ], request => new URL(request.url).pathname.endsWith('/resources')
@@ -91,7 +91,7 @@ test('Worker data export reports its separate permission while retaining partial
     requiredPermission: 'workers:data:read',
     detail: {
       httpStatus: 403,
-      hint: expect.stringContaining('enable Export Worker data (workers:data:read) separately'),
+      hint: expect.stringContaining('enable Manage Worker (workers:write), or Export Worker data (workers:data:read) for a read-only backup key'),
     },
   });
 });
