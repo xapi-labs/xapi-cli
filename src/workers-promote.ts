@@ -735,7 +735,7 @@ export async function promoteWorkerProject(
         nativeReceipts: [...nativeReceipts, ...(error instanceof NativeDeploymentError ? error.completed : [])],
         ...(error instanceof NativeDeploymentError ? { failedPhase: error.phase } : {}),
         ...error.recovery,
-      });
+      }, { cause: error });
     }
     throw new WorkerPushError(
       error instanceof Error ? error.message : "Production promotion failed",
@@ -747,6 +747,7 @@ export async function promoteWorkerProject(
         nativeReceipts: [...nativeReceipts, ...(error instanceof NativeDeploymentError ? error.completed : [])],
         ...(error instanceof NativeDeploymentError ? { failedPhase: error.phase } : {}),
       },
+      { cause: error },
     );
   }
 }

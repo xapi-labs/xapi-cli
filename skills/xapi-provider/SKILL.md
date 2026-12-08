@@ -19,7 +19,9 @@ npx xapi-to provider --help
 npx xapi-to skill --help
 ```
 
-The CLI reads the key from saved config, `XAPI_KEY`, or `XAPI_API_KEY`. Never
+Create a Developer key in the xAPI Console and select the self-owned services
+it can manage. Use `npx xapi-to provider list --format table` to check its visible
+services. The CLI checks `XAPI_KEY`, `XAPI_API_KEY`, then the saved config. Never
 search the filesystem for a credential or reuse a key found in a fixture. If no
 key is configured, ask the user to configure one without echoing it:
 
@@ -32,8 +34,11 @@ unset XAPI_KEY_INPUT
 
 Treat upstream values in `privateHeaders` the same way: receive them from the
 user, store them only in the requested contract file, and never print them in a
-summary. If a command returns a missing-scope error, stop and report the exact
-scope. Do not try unrelated keys.
+summary. If the server reports `API_KEY_SCOPE_MISSING`, stop and report the
+`requiredPermission` when present. In the Console, `service:publish` is
+**Submit API services for review**. For a generic 403, check permissions,
+service ownership and range, and the source IP. For a 404, check the resource ID
+and its availability to the active key. Do not try unrelated keys.
 
 ## Choose the workflow
 
@@ -259,7 +264,7 @@ or prove upstream health. Dedicated CLI readiness support is still pending.
 | `provider list/get/versions/review/diff/timeline`, `provider skill context/scaffold` | `service:read` |
 | `provider update`, `provider version update`, Skill link/unlink/fingerprint | `service:update` |
 | `provider major create`, `provider revision start` | `version:create` |
-| `provider publish` | `service:publish` |
+| `provider submit`, `provider publish` | `service:publish` |
 | rollback/default-major/deprecate/restore | `service:rollback` |
 | metrics/events | `observability:read` |
 | `skill spec/status/wait` | `skill:read` |
