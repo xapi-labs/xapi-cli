@@ -57,6 +57,21 @@ describe('bundled xapi-provider skill', () => {
     }
   });
 
+  it('documents caller identity forwarding on revisions', () => {
+    const auth = readFileSync(join(skillRoot, 'reference', 'auth-types.md'), 'utf8');
+    expect(skill).toContain('reference/auth-types.md#forward-xapi-caller-identifiers');
+    for (const text of [
+      '--forward-caller-identity on',
+      'X-XAPI-Account-Subject',
+      'X-XAPI-Key-Subject',
+      'CALLER_IDENTITY_UNAVAILABLE',
+      'callerIdentityForwarding',
+      'servingForwardCallerIdentity',
+    ]) {
+      expect(auth).toContain(text);
+    }
+  });
+
   it('ships CLI create payloads as valid JSON objects', () => {
     const payloads = [
       ...filesUnder(join(skillRoot, 'templates')),
