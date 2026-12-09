@@ -926,9 +926,9 @@ A complete native CF authentication rejection (HTTP 401, parsed failure envelope
 Use `xapi workers d1 export [worker-id] --env preview|production --binding DB
 --output ./fresh-backup.sql` or `xapi workers r2 export [worker-id] --env
 preview|production --binding FILES --output ./fresh-directory`. Omit Worker ID to
-use project `workerId`; `--config PATH` selects another project file. Binding
-metadata requires `workers:read` **and** export needs separate
-`workers:data:read`; management read/write does not grant data access.
+use project `workerId`; `--config PATH` selects another project file. Export needs
+`workers:write`, or `workers:read` plus `workers:data:read` for a read-only
+backup key; `workers:read` alone cannot export.
 
 D1 polls at most 600 seconds with `PENDING/COMPLETE/FAILED/EXPIRED` states. Use the
 displayed `exportId` with `--export-id ID` and a fresh output to resume the same
