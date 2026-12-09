@@ -27,8 +27,11 @@ export const REGISTER_HELP = `xapi-to register - Create a virtual xAPI account
 USAGE
   xapi-to register [referral-code] [flags]
 
-Open the returned private bindUrl to choose an available sign-in method and
-upgrade the same account. The link contains your API key. Keep it private.
+Open the returned private bindUrl and sign in with X, Google, GitHub or Apple.
+A sign-in that is new to xAPI upgrades this same account. If the sign-in
+already has an xAPI account, you can add this account to it as an Agent
+(sub-account) instead; accounts are never merged. The link contains your API
+key. Keep it private.
 
 FLAGS
   --referral-code <code>    Submit an inviter's referral code

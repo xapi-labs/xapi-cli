@@ -50,7 +50,9 @@ npx skills add xapi-labs/xapi-cli --skill xapi-workers
 ```bash
 # 1. Register a new account (apiKey saved automatically)
 xapi-to register
-# Open the returned private bindUrl to choose an available OAuth sign-in method and upgrade the same virtual account
+# Open the returned private bindUrl and sign in with X, Google, GitHub or Apple:
+#   - a new sign-in upgrades the same virtual account in place
+#   - a sign-in that already has an xAPI account can add this account to it as an Agent (sub-account); accounts are never merged
 
 # 1b. Or register with an inviter's referral code (please replace xapito to your referral code)
 xapi-to register --referral-code xapito
