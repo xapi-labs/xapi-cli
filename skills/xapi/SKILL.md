@@ -19,7 +19,7 @@ npx xapi-to <command>
 
 ## Setup
 
-Before calling any API, you need an API key:
+Before calling an API, configure a key. In the xAPI Console, create a Caller or Developer key and select its resource scope. Check visible resources with `npx xapi-to provider list --format table` for service management or `npx xapi-to workers list --format table` for Workers.
 
 ```bash
 # Register a new account (apiKey is saved automatically)
@@ -30,9 +30,7 @@ npx xapi-to register --force
 # please replace xapito to your actual referral code
 npx xapi-to register --referral-code xapito
 npx xapi-to register xapito          # positional shorthand
-# Or set an existing key
-npx xapi-to config set apiKey=<your-key>
-# Safer for shared terminals: paste the key on stdin, then press Ctrl-D
+# To save an existing key, paste it on stdin and press Ctrl-D
 npx xapi-to config set apiKey=-
 # Verify connectivity
 npx xapi-to config health
@@ -355,7 +353,7 @@ the user's instructions, consent or platform requirements. Use
 authored labels and legacy `meta.tags` mixes both. Verify `free`, `stable` or
 `fast` against pricing/stats; see [choosing](guides/choosing.md).
 
-- **Authentication error** → Run `npx xapi-to register` or `config set apiKey=<key>`
+- **API key errors** → Check the active key and its expiration on 401. Use `npx xapi-to config set apiKey=-` to update it. Report `requiredPermission` for `API_KEY_SCOPE_MISSING` when present. Check the IP allowlist for `API_KEY_IP_NOT_ALLOWED`. On a generic 403, check permissions, resource ownership and scope, and source IP.
 - **OAuth Required error** → Inspect `get <actionId>` for its OAuth requirement
   and `npx xapi-to oauth status`; bind the required provider/account/scopes only
   for an OAuth endpoint. Built-in normalized Twitter reads need no personal

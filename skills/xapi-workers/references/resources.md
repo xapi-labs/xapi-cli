@@ -193,8 +193,9 @@ xapi workers d1 export [worker-id] --env preview --binding DB --export-id <expor
 Replace bracketed placeholders or omit Worker ID to use top-level `workerId` from
 `xapi.worker.json`; `--config PATH` selects another project file. Select preview
 or production explicitly and use the exact owned ACTIVE binding name. Keys need
-**both `workers:read`** for binding metadata and **`workers:data:read`** for export,
-plus access to the Worker. Management read/write scopes do not imply data access.
+**`workers:write`**, or **`workers:read` plus `workers:data:read`** for a read-only
+backup key, plus access to the Worker. `workers:write` includes export because a
+deployed Worker can already read its bound data; `workers:read` alone cannot export.
 Permission errors do not justify creating another binding or bypassing the API.
 
 D1 starts one native SQL export and displays safe `exportId` on stderr. The job

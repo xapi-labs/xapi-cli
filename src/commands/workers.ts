@@ -5,6 +5,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import { XAPI_ACTION_HOST, XAPI_API_HOST, getConfig, requireApiKey } from "../config.ts";
 import { err, getFormat, output, type OutputFormat } from "../format.ts";
+import { reportApiKeyAccessError } from "../api-key-access-error.ts";
 import * as client from "../workers-client.ts";
 import {WorkerArtifactObjectUploadError} from '../workers-direct-upload.ts';
 import {
@@ -55,7 +56,7 @@ import {
   formatWorkerInspection,
   useHumanWorkerInspectionOutput,
 } from "../workers-inspect-output.ts";
-import { loadWorkerProject } from "../workers-project.ts";
+import { loadWorkerProject, WorkerProjectConfigError } from "../workers-project.ts";
 import { WorkerProjectBuildError } from "../workers-project-build.ts";
 import { planD1Migrations, publicD1MigrationPlan, applyD1Migrations, D1MigrationError } from "../workers-d1-migrations.ts";
 import { exportWorkerData, DataExportError } from '../workers-data-export.ts';
@@ -82,8 +83,8 @@ INSPECTION AND OPERATIONS
     [--config PATH] [--export-id ID] (resume an existing job; poll at most 600s)
   r2 export [worker-id] --env preview|production --binding NAME --output fresh-directory
     [--config PATH] (live object listing, private manifest.jsonl; up to 4 downloads)
-    Requires workers:read for metadata plus separate workers:data:read for data.
-    Management read/write does not imply data access. Fresh output only.
+    Requires workers:write, or workers:read plus workers:data:read (read-only backup).
+    workers:read alone cannot export. Fresh output only.
   d1 migrations plan --binding NAME --env preview|production [--config PATH]
   d1 migrations apply --binding NAME --env preview|production [--config PATH]
     plan lists local SQL only; apply explicitly changes the selected remote D1.
@@ -275,8 +276,8 @@ SECRET FLAGS
 
 AUTHORIZATION
   API keys need workers:read for reads and workers:write for mutations.
-  D1/R2 exports need workers:read for binding metadata plus workers:data:read.
-  The independent workers:data:read scope is not implied by workers:read/write.
+  D1/R2 exports need workers:write, or workers:read plus workers:data:read.
+  workers:write includes export because a deployed Worker can read its bindings.
   XAPI_KEY overrides XAPI_API_KEY and ~/.xapi/config.json.
 
 EXAMPLES
@@ -609,7 +610,30 @@ async function projectFiles(project: string) {
   return files;
 }
 
+function workerOperationError(error: unknown, fallback: string): never {
+  const context = error instanceof WorkerPushError ? error.recovery
+    : error instanceof D1MigrationError ? error.details
+    : undefined;
+  reportApiKeyAccessError(error, fallback, { context });
+  err(error instanceof Error ? error.message : fallback, context);
+}
+
 export async function workersCommand(
+  args: string[],
+  flags: Record<string, string>,
+): Promise<void> {
+  try {
+    await runWorkersCommand(args, flags);
+  } catch (error) {
+    const context = error instanceof WorkerProjectConfigError && error.code === 'worker_project_resource_destroy_failed'
+      ? { recovery: error.message }
+      : undefined;
+    reportApiKeyAccessError(error, 'Worker request failed', { context });
+    throw error;
+  }
+}
+
+async function runWorkersCommand(
   args: string[],
   flags: Record<string, string>,
 ): Promise<void> {
@@ -647,7 +671,10 @@ export async function workersCommand(
       }, { progress: state => console.error(JSON.stringify({ exportId: state.exportId, status: state.status })) }),
       flags.format as OutputFormat | undefined);
     } catch (error) {
-      if (error instanceof DataExportError) err(error.message, error.details);
+      if (error instanceof DataExportError) {
+        reportApiKeyAccessError(error, error.message, { context: error.details });
+        err(error.message, error.details);
+      }
       err('Worker data export configuration failed');
     }
     return;
@@ -672,8 +699,7 @@ export async function workersCommand(
         if (!workerId) err("Project has no workerId; create/link the Worker and D1 resource before applying migrations");
         output(await applyD1Migrations(client, options(), workerId, plan), flags.format as OutputFormat | undefined);
       } catch (error) {
-        if (error instanceof D1MigrationError) err(error.message, error.details);
-        err(error instanceof Error ? error.message : "D1 migration command failed");
+        workerOperationError(error, "D1 migration command failed");
       }
       return;
     }
@@ -846,7 +872,7 @@ export async function workersCommand(
             ...error.recovery,
           });
         }
-        err(error instanceof Error ? error.message : "Worker plan failed");
+        workerOperationError(error, "Worker plan failed");
       }
       return;
     }
@@ -924,10 +950,7 @@ export async function workersCommand(
         });
         printWorkerPushResult(result, flags.format);
       } catch (error) {
-        if (error instanceof WorkerPushError) {
-          err(error.message, error.recovery);
-        }
-        err(error instanceof Error ? error.message : "Preview push failed");
+        workerOperationError(error, "Preview push failed");
       }
       return;
     }
@@ -972,14 +995,7 @@ export async function workersCommand(
           }),
         );
       } catch (error) {
-        if (error instanceof WorkerPushError) {
-          err(error.message, error.recovery);
-        }
-        err(
-          error instanceof Error
-            ? error.message
-            : "Production promotion failed",
-        );
+        workerOperationError(error, "Production promotion failed");
       }
       return;
     }
@@ -1033,10 +1049,7 @@ export async function workersCommand(
           }),
         );
       } catch (error) {
-        if (error instanceof WorkerPushError) {
-          err(error.message, error.recovery);
-        }
-        err(error instanceof Error ? error.message : "Worker rollback failed");
+        workerOperationError(error, "Worker rollback failed");
       }
       return;
     }
@@ -1101,7 +1114,7 @@ export async function workersCommand(
           output(report, flags.format as OutputFormat | undefined);
         }
       } catch (error) {
-        err(error instanceof Error ? error.message : "Worker inspection failed");
+        workerOperationError(error, "Worker inspection failed");
       }
       return;
     }
@@ -1124,7 +1137,7 @@ export async function workersCommand(
         try {
           output(await createLinkedWorkerProject({ configPath: required(flags.config, "--config"), clientOptions: options() }));
         } catch (error) {
-          if (error instanceof WorkerPushError) err(error.message, error.recovery);
+          if (error instanceof WorkerPushError) workerOperationError(error, "Worker creation failed");
           throw error;
         }
         return;

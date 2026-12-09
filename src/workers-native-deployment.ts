@@ -30,8 +30,9 @@ export class NativeDeploymentError extends Error {
     message: string,
     public readonly phase: string,
     public readonly completed: unknown[],
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
   }
 }
 
@@ -183,6 +184,7 @@ export async function applyNativeDeploymentPhase(
       error instanceof Error ? error.message : "Native deployment step failed",
       phase,
       receipts,
+      { cause: error },
     );
   }
 }

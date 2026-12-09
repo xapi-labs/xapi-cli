@@ -3,6 +3,7 @@
 import { mkdir, open, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { apiKeyApiRequest, HttpError } from '../client.ts';
+import { reportApiKeyAccessError } from '../api-key-access-error.ts';
 import { providerOnboarding, PROVIDER_ONBOARDING_HELP } from './provider-onboarding.ts';
 import { uploadProviderLogo } from '../provider-logo.ts';
 import { legacyFieldNotice, redactProvider } from '../provider-client.ts';
@@ -489,6 +490,7 @@ export async function provider(args: string[], flags: Record<string, string>) {
 
     output(redactProvider(result, [apiKey]), flags.format as any);
   } catch (error: any) {
+    reportApiKeyAccessError(error, 'provider request failed');
     // Provider error bodies can echo submitted configuration or credentials.
     // Preserve local errors, but never print an HTTP response body verbatim.
     const message = error instanceof HttpError
