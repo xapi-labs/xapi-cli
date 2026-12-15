@@ -22,7 +22,7 @@ npx xapi-to <command>
 Before calling an API, configure a key. In the xAPI Console, create a Caller or Developer key and select its resource scope. Check visible resources with `npx xapi-to provider list --format table` for service management or `npx xapi-to workers list --format table` for Workers.
 
 ```bash
-# Register a new account (apiKey is saved automatically)
+# Register a new account (key saved automatically). Skip this if the parent issued an Agent key.
 npx xapi-to register
 # Replace an already-saved file key only when intentionally creating a new account
 npx xapi-to register --force
@@ -84,7 +84,7 @@ npx xapi-to search "token price" --sort relevance  # strongest text match
 npx xapi-to search "token price" --sort price      # lowest comparable price
 npx xapi-to search "twitter" --include-all-versions  # include active non-default majors
 
-# List all APIs (supports --source, --category, --service-id, --page, --page-size; --preview, on every discovery/get/call command, adds your own unpublished PREVIEW services)
+# List APIs with --source, --category, --service-id, --page and --page-size
 npx xapi-to list
 npx xapi-to list --source capability
 npx xapi-to list --category Social --page-size 10
@@ -299,6 +299,8 @@ In a terminal, `oauth bind` can prompt for scopes, opens the browser, and waits 
 
 ## Account Management
 
+For an Agent subaccount, use the key issued by the parent. Only the parent can fund it in **Console → Agents**. See [Agent subaccounts](guides/agents.md) for key limits, usage, transfers, disabling, closure and parent access to direct Agents' services with `--preview`.
+
 ```bash
 # Show current config (masked API key, host, source)
 npx xapi-to config show
@@ -306,7 +308,7 @@ npx xapi-to config show
 # Check balance
 npx xapi-to balance
 
-# Top up account
+# Eligible standalone accounts only. Confirm the account type first.
 npx xapi-to topup --method stripe --amount 10
 npx xapi-to topup --method x402
 ```
@@ -359,7 +361,7 @@ authored labels and legacy `meta.tags` mixes both. Verify `free`, `stable` or
   for an OAuth endpoint. Built-in normalized Twitter reads need no personal
   OAuth binding; investigate their structured upstream error instead. Inspect
   the previous outcome before retrying a write.
-- **Insufficient balance** → Run `npx xapi-to topup --method stripe --amount 10`
+- **Insufficient balance** — If unsure which account owns the key, confirm with the issuer first. `VIRTUAL` alone is ambiguous. For an Agent subaccount, ask the parent to check the key limit and fund it in **Console → Agents**. Only an eligible standalone account should run `npx xapi-to topup --method stripe --amount 10`. Keep the payment link private.
 - **Unknown API ID** → Use `search` or `list` to find the correct ID, then `get` to check parameters
 
 The CLI retries idempotent metadata reads and `task poll` for transient timeouts, network failures, `408`, `429`, and `502`–`504`. It does not automatically retry arbitrary `call` actions because the upstream may already have completed a write; confirm the result before manually retrying posts, payments, or other mutations. Ordinary JSON execution has a 60-second request ceiling. HTTP SSE streams and raw downloads instead use a 60-second no-data timeout, reset whenever a chunk arrives; override it with `XAPI_TRANSFER_IDLE_TIMEOUT_MS` when an upstream legitimately pauses longer. Use `--page` and `--page-size` for pagination on `list`, `search`, and `services`.

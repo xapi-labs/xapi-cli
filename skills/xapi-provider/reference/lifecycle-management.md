@@ -41,27 +41,50 @@ in review. Only `DRAFT` and `PREVIEW` are editable; inspect state before writing
 
 ## Self-test a preview service
 
-The owner can call their own `PREVIEW` service for free, rate-limited, before
-submitting it. Preview services are hidden from Action discovery and execution
-by default; pass `--preview` to opt in:
+By default Action omits previews. An owner uses its own key. To discover
+and call a direct Agent's eligible preview, the parent uses the parent's
+own key with `--preview`. An Agent cannot preview its parent or siblings.
+Unrelated callers cannot see a preview unless separately authorized as
+platform administrators. Preview access grants no provider management rights.
+
+For a service with no live version, use its service ID, pick the returned
+action ID, then supply JSON matching its schema. Older deployments may omit
+never-published services from discovery. If missing, check the revision in
+the console before calling.
 
 ```bash
-npx xapi-to search "<service name>" --preview
-npx xapi-to list --service-id <service-id> --preview
-npx xapi-to get <action-id> --preview
-npx xapi-to call <action-id> --preview --input '{"key":"value"}'
+npx xapi-to list --service-id "$SERVICE_ID" --preview
+npx xapi-to get "$ACTION_ID" --preview
+npx xapi-to call "$ACTION_ID" --preview --input "$INPUT_JSON"
 ```
 
-The flag sends the query `include_preview=true` on `list`, `search`,
-`categories` and `services`, and the body field `include_preview: true` on
-`get`/`get-batch` (`POST /v1/actions/batch`) and `call` (`POST
-/v1/actions/execute`). Without the flag the field is not sent. Direct Gateway calls to a
-preview service need no flag. Any of the owner's API keys works; the former
-key-level `allowSandbox` permission no longer exists and is ignored if sent.
-Other users receive 404 (platform admins excepted). Preview responses carry `X-XAPI-Billing: preview`
-(older backends: `sandbox`), and their usage records have `isPreviewCall: true`
-(older field `isSandboxCall`). A free preview call still spends real upstream
-supplier credits.
+The flag sends `include_preview=true` on `list`, `search`, `categories` and
+`services`, and the body field `include_preview: true` on `get`, `get-batch`
+and `call`. Without it the field is omitted. Direct Gateway requests use
+the service route and caller identity instead. The former `allowSandbox`
+key permission no longer controls preview access.
+
+The parent and its Agents share the creator quota, with per-minute and
+daily limits. On 429, wait for the applicable reset. A preview costs zero
+on xAPI. The upstream provider may still charge. Check `X-XAPI-Billing: preview`
+(legacy `sandbox`) and `isPreviewCall: true` (legacy `isSandboxCall`) in usage.
+
+For an Agent with a live service, `--preview` includes preview results but
+does not pin a working revision. The ordinary service host can still charge
+for the published version. When the console offers **Agents → Services → Service preview**,
+sign in as the parent, select the Agent, service, exact revision and HTTP
+endpoint, then test with the parent's Tools Key. Verify the preview billing
+marker and zero platform cost. If the revision disappears, refresh the list.
+Do not retry through the live host. This view grants no editing or publishing
+rights. It supports synchronous HTTP, excluding rental and Sandbox operations.
+
+In the parent's Agents console, open the selected Agent's Keys section to
+choose services and Workers owned by that Agent. Check the effective permissions
+after applying a template. Restricting service management to selected services
+excludes account-wide earnings permissions. Use Funds to see how much can be
+recalled after holds. An Agent is funded by its parent. The ledger balance can
+differ from the transferable amount. When availability is missing, refresh
+before deciding how much to transfer.
 
 Use the major and working `revision` number from the overview to read its
 contract, for example v1.4 for major 1, revision 4:
