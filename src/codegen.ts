@@ -14,7 +14,7 @@ export interface CodegenParams {
   input: Record<string, unknown>;
   actionHost: string;
   method?: string;
-  /** --preview: the snippet must also ask for the caller's own PREVIEW services. */
+  /** --preview: the snippet must also ask for eligible PREVIEW services. */
   includePreview?: boolean;
 }
 

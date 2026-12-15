@@ -16,6 +16,11 @@ type SearchSort = (typeof VALID_SEARCH_SORTS)[number];
 
 // ── Subcommand help texts ────────────────────────────────────────────────────
 
+const PREVIEW_FLAG = `  --preview                 Include your own or your direct Agents' PREVIEW services
+                            Use the parent's key for its Agents. They share the creator quota.
+                            No sibling or reverse access. Upstream charges may apply.
+                            This flag does not pin a revision. Live calls can still cost money.`;
+
 const LIST_HELP = `xapi-to list - List all actions
 
 USAGE
@@ -27,7 +32,7 @@ FLAGS
   --service-id <id>         Filter by service
   --page N                  Page number (default: 1)
   --page-size N             Results per page
-  --preview                 Also include your own PREVIEW services (unpublished, free to self-test)
+${PREVIEW_FLAG}
   --format json|pretty|table  Output format
 
 EXAMPLES
@@ -50,7 +55,7 @@ FLAGS
                             Recommended (default), strongest match, or lowest
                             comparable price after exact-id/local-match guards
   --include-all-versions    Include active non-default major versions
-  --preview                 Also include your own PREVIEW services (unpublished, free to self-test)
+${PREVIEW_FLAG}
   --format json|pretty|table  Output format
 
 EXAMPLES
@@ -69,7 +74,7 @@ USAGE
 
 FLAGS
   --source capability|api   Filter by source type
-  --preview                 Also include your own PREVIEW services (unpublished, free to self-test)
+${PREVIEW_FLAG}
   --format json|pretty|table  Output format
 `;
 
@@ -82,7 +87,7 @@ FLAGS
   --category <name>         Filter by category: id, alias or name, any case
   --page N                  Page number
   --page-size N             Results per page
-  --preview                 Also include your own PREVIEW services (unpublished, free to self-test)
+${PREVIEW_FLAG}
   --format json|pretty|table  Output format
 `;
 
@@ -92,7 +97,7 @@ USAGE
   xapi-to get-batch <id> [id ...] [flags]
 
 FLAGS
-  --preview                 Also resolve your own PREVIEW services
+${PREVIEW_FLAG}
   --format json|pretty|table  Output format
 
 EXAMPLES
@@ -107,7 +112,7 @@ USAGE
 FLAGS
   --method GET|POST|...     Filter by HTTP method
   --code <target>           Generate code snippet instead of showing schema
-  --preview                 Also resolve your own PREVIEW services
+${PREVIEW_FLAG}
   --format json|pretty|table  Output format
 
 CODE TARGETS
@@ -145,7 +150,7 @@ FLAGS
   --output <path>           Save a raw binary response to a new file
   --output-json <path>      Save the full JSON response to a new private file
   --stream                  Forward the action's HTTP SSE response unchanged
-  --preview                 Allow calling your own PREVIEW service (free self-test; needs a backend with preview support)
+${PREVIEW_FLAG}
   --code <target>           Generate code snippet instead of executing
   --format json|pretty|table  Output format
 
@@ -229,7 +234,7 @@ function positiveIntegerFlag(value: string | undefined, name: string): number | 
   return Number(value);
 }
 
-/** --preview: also show/allow the caller's own PREVIEW services (formerly SANDBOX). */
+/** --preview: also show/allow eligible PREVIEW services (formerly SANDBOX). */
 function previewFlag(flags: Record<string, string>): true | undefined {
   return flags.preview === 'true' || undefined;
 }

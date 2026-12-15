@@ -27,6 +27,8 @@ SCOPES
   transfer      earnings:transfer
 
 The transfer is one-way: settled provider earnings become spendable xapi balance.
+This stays in the same account. To collect an Agent's settled earnings into
+the parent account, the parent must sign in to Console → Agents.
 Reuse the same idempotency key only when retrying the same amount.
 `;
 

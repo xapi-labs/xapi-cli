@@ -109,7 +109,7 @@ xapi-to search "token price" --source api               # search APIs only
 xapi-to search "token price" --sort relevance           # strongest text match
 xapi-to search "token price" --sort price               # lowest comparable price
 xapi-to search "twitter" --include-all-versions          # include active non-default majors
-xapi-to search "weather" --preview                      # also include your own PREVIEW services
+xapi-to search "weather" --preview                      # include eligible previews for you and your direct Agents
 
 xapi-to categories                                      # list all categories
 xapi-to categories --source capability                  # categories for capabilities only
@@ -255,12 +255,28 @@ retrying to avoid duplicate services. An older deployed backend may still return
 `provider update --revision <id> --file config.json` to enter `PREVIEW`.
 Older backends report this state as `SANDBOX`; the CLI accepts both.
 
-While a revision is in `PREVIEW`, you can call it for free to self-test. Pass
-`--preview` to `list`, `search`, `categories`, `services`, `get`, `get-batch`
-or `call` (API field `include_preview`) to include your own preview services; they are no longer
-exposed through an API key permission, and any of your keys works. Preview
-responses carry `X-XAPI-Billing: preview` and usage records mark them with
-`isPreviewCall: true`.
+Use `--preview` on `list`, `search`, `categories`, `services`, `get`, `get-batch`
+or `call` to send `include_preview`. By default these commands omit previews.
+An owner can test its own services. A parent uses **its own key** to discover
+and call eligible previews owned by a direct Agent. This gives the parent no
+publishing rights. An Agent cannot preview a sibling's or its parent's services.
+
+For a service that only has a preview, set `SERVICE_ID`, then use an action ID
+from the result and an input matching its schema.
+
+```bash
+xapi-to list --service-id "$SERVICE_ID" --preview
+xapi-to get "$ACTION_ID" --preview
+xapi-to call "$ACTION_ID" --preview --input "$INPUT_JSON"
+```
+
+The parent and its Agents share the creator quota. A preview costs zero on
+xAPI, but the upstream provider may charge. Check `X-XAPI-Billing: preview`
+or `isPreviewCall: true` in usage. **The flag does not pin a revision.**
+An ordinary call to a published service can still be billed. For a specific
+working revision, use the Agent's service preview in the console where available.
+Older backends may omit never-published services from discovery. Check the
+revision in the console before retrying.
 
 For an authenticated upstream, store credentials in a local JSON object such
 as `{"Authorization":"Bearer YOUR_UPSTREAM_KEY"}` and pass
@@ -927,6 +943,18 @@ xapi-to oauth providers                                 # list available provide
 
 ### Account
 
+If the parent already issued an Agent key, supply that key through `XAPI_KEY`
+or `xapi-to config set apiKey=-`. Skip registration. Check `balance` and use the
+same key that made a request for `usage <request-id>`. A key limit can reduce
+the displayed balance. `VIRTUAL` alone does not identify a subaccount. Confirm
+the account with the issuer before generating a payment link.
+
+An Agent subaccount cannot top up directly, enable auto-recharge or withdraw.
+The parent signs in fully to **Console → Agents** to fund the Agent, recall
+available balance or collect settled earnings into the parent's earnings.
+`earnings transfer` reinvests earnings within the current account. An API key
+does not authorize parent management operations.
+
 ```bash
 xapi-to register                                        # create account, saves apiKey automatically
 xapi-to register --referral-code xapito                 # register with an inviter's referral code (please replace xapito to your referral code)
@@ -938,7 +966,7 @@ xapi-to usage wait <request-id> --timeout 1m            # poll until a streaming
 xapi-to earnings                                        # spendable balance + provider earnings
 xapi-to earnings list --status SETTLED --limit 20       # provider earning records
 xapi-to earnings transfer 1 --idempotency-key reinvest-001 # reinvest settled earnings
-xapi-to topup                                           # generate payment URL
+xapi-to topup                                           # eligible standalone accounts only
 xapi-to topup --method stripe --amount 10               # stripe, $10
 xapi-to topup --method x402                             # x402 (USDC on Base)
 ```

@@ -119,7 +119,7 @@ const RETRY_MAX_DELAY_MS = 8_000;
 export interface ClientOptions {
   actionHost: string;
   apiKey?: string;
-  /** POST execute/batch bodies: send include_preview so the caller can reach their own PREVIEW services. */
+  /** POST execute/batch bodies: send include_preview so owners and direct parents can reach eligible PREVIEW services. */
   includePreview?: boolean;
 }
 

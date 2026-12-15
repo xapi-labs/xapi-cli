@@ -12,6 +12,11 @@ export const BALANCE_HELP = `xapi-to balance - Show the current account balance
 
 USAGE
   xapi-to balance [--format json|pretty|table]
+
+The balance reflects the current key's spending limit. VIRTUAL can mean either
+a standalone account or an Agent subaccount. If unsure, check with the key issuer.
+For an Agent, ask the parent to check the key limit and funding in Console → Agents.
+Use the same key with xapi-to usage <request-id> to read a request receipt.
 `;
 
 export async function balance(args: string[], flags: Record<string, string>) {
