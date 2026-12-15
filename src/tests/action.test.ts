@@ -726,6 +726,8 @@ describe('action commands', () => {
     it('actionCall --help prints help and exits', async () => {
       await expect(actionCall([], { help: 'true' })).rejects.toThrow('process.exit');
       expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('xapi-to call'));
+      expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('actualCostUsd'));
+      expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('zero cost does not prove a preview'));
       expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('--input'));
       expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('CODE TARGETS'));
       expect(exitSpy).toHaveBeenCalledWith(0);

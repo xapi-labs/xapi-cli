@@ -271,10 +271,15 @@ xapi-to call "$ACTION_ID" --preview --input "$INPUT_JSON"
 ```
 
 The parent and its Agents share the creator quota. A preview costs zero on
-xAPI, but the upstream provider may charge. Check `X-XAPI-Billing: preview`
-or `isPreviewCall: true` in usage. **The flag does not pin a revision.**
-An ordinary call to a published service can still be billed. For a specific
-working revision, use the Agent's service preview in the console where available.
+xAPI, but the upstream provider may charge. **The flag does not pin a revision.**
+An ordinary call to a published service can still be billed.
+
+For each ID in the JSON result's `billing.request_ids`, run
+`xapi-to usage wait <request-id>` with the calling key. Check `actualCostUsd`
+for the final platform charge. Zero cost does not prove a preview. Neither
+the Action billing summary nor the receipt identifies the revision. To test
+a specific revision, use **Agents → Services → Service preview** in the
+console where available. Check the preview label in the calling key's logs.
 Older backends may omit never-published services from discovery. Check the
 revision in the console before retrying.
 

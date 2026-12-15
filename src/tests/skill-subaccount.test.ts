@@ -13,16 +13,32 @@ describe('Agent subaccount guidance', () => {
     });
   }
 
-  for (const file of ['README.md', 'skills/xapi-provider/reference/lifecycle-management.md']) {
+  for (const file of ['README.md', 'skills/xapi-provider/reference/lifecycle-management.md', 'skills/xapi/guides/agents.md']) {
     it(`documents preview selection and costs in ${file}`, () => {
-      const guide = read(file).replace(/\s+/g, ' ');
+      const markdown = read(file);
+      const guide = markdown.replace(/\s+/g, ' ');
       expect(guide).toMatch(/parent.*own key.*direct Agent|direct Agent.*parent.*own key/i);
-      for (const cmd of ['list', 'get', 'call']) {
-        expect(guide).toMatch(new RegExp(`xapi-to ${cmd} [^\n]{1,60}--preview`));
+      for (const command of ['list --service-id "$SERVICE_ID"', 'get "$ACTION_ID"', 'call "$ACTION_ID"']) {
+        const line = markdown.split(/\r?\n/).find(s => s.includes('xapi-to ' + command + ' '));
+        expect(line?.trim().split(/\s+/)).toContain('--preview');
       }
       expect(guide).toContain('share the creator quota');
       expect(guide).toContain('does not pin');
       expect(guide).toMatch(/upstream provider may (still )?charge/i);
+      expect(guide).toContain('actualCostUsd');
+      expect(guide).toMatch(/zero (cost|charge) does not (prove|confirm) a preview/i);
     });
   }
+
+  it('keeps the Agent workflow usable with only the xapi skill installed', () => {
+    expect(read('skills/xapi/SKILL.md')).toContain('(guides/agents.md)');
+    expect(read('skills/xapi/guides/agents.md')).not.toContain('../../xapi-provider/');
+  });
+
+  it('routes Agent key management to the parent in the provider skill', () => {
+    const guide = read('skills/xapi-provider/SKILL.md').replace(/\s+/g, ' ');
+    expect(guide).toContain('Agents → Keys');
+    expect(guide).toMatch(/parent.*full account login/i);
+    expect(guide).not.toContain('Only the owner, logged in');
+  });
 });

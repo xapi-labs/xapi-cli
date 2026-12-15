@@ -281,8 +281,10 @@ service it creates to its own selection.
 
 A missing permission returns `403` with `code: API_KEY_SCOPE_MISSING`,
 `requiredPermission`, and `grantedBy` (the console permission groups that
-include it). Report `requiredPermission` to the user. Only the owner, logged in
-to the xAPI console with a full account login, can change a key's permissions,
-service selection, IP allowlist, or limit; a session obtained by logging in
-with an API Key cannot. The console's Developer template covers the operations
-above except rollback and deletion.
+include it). Report `requiredPermission` to the user. For an Agent subaccount,
+the parent uses a full account login and opens **Agents → Keys** for that
+Agent to change permissions, service selection, IP allowlist or spending
+limit. For a standalone account, the owner manages its keys in the console.
+Both require a full account login. An API key session cannot make these
+changes. Parent preview access does not grant publishing rights. The console's
+Developer template covers the operations above except rollback and deletion.

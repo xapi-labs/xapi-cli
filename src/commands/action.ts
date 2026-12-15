@@ -154,6 +154,12 @@ ${PREVIEW_FLAG}
   --code <target>           Generate code snippet instead of executing
   --format json|pretty|table  Output format
 
+PREVIEW BILLING
+  For each billing.request_ids entry, use the calling key with
+  xapi-to usage wait <request-id>. Check actualCostUsd for the final charge.
+  A zero cost does not prove a preview. Check the calling key's console logs.
+  To select a revision, use Agents → Services → Service preview where available.
+
 CODE TARGETS
   curl                      cURL command
   py, python                Python (requests)

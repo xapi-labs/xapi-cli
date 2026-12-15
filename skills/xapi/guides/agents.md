@@ -29,9 +29,22 @@ does not confirm attachment.
 
 For a direct Agent, the parent uses **the parent's own key** with `--preview`
 on discovery, schema lookup and invocation. The owner can preview its own
-services. Agents cannot preview their parent or siblings. The family shares
-the creator quota. A preview has zero platform cost, but upstream charges
-can apply. Without the flag, Action omits previews. The flag does not pin
-a revision. Calls to a published version can still be billed. See the
-[provider guide](../../xapi-provider/reference/lifecycle-management.md#self-test-a-preview-service)
-for an example and the console's revision selector.
+services. Agents cannot preview their parent or siblings. The parent and its
+Agents share the creator quota. A preview has zero platform cost, but the
+upstream provider may charge. Without the flag, Action omits previews.
+
+For a preview-only service, set `SERVICE_ID`, choose `ACTION_ID` from the
+list, then set `INPUT_JSON` to match the schema returned by `get`.
+
+```bash
+npx xapi-to list --service-id "$SERVICE_ID" --preview
+npx xapi-to get "$ACTION_ID" --preview
+npx xapi-to call "$ACTION_ID" --preview --input "$INPUT_JSON"
+```
+
+The flag does not pin a revision. Calls to a published version can still
+be billed. For a specific revision use **Agents → Services → Service preview**
+in the console where available. Check the calling key's logs for the
+preview label. For each ID in `billing.request_ids`, use the same key with
+`npx xapi-to usage wait <request-id>` to read the final `actualCostUsd`.
+Zero cost does not prove a preview.

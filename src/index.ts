@@ -144,6 +144,7 @@ AGENT SUBACCOUNTS
   For funding, the parent signs in to Console → Agents. Agents cannot top up directly.
   Use the parent's own key with --preview for direct Agents only. The creator quota
   is shared. Upstream charges may apply. The flag does not pin a revision.
+  Zero cost does not prove a preview. Check the calling key's logs in the console.
 
 GLOBAL FLAGS
   --format json|pretty|table        Output format (default: json)

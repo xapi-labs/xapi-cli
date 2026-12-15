@@ -24,6 +24,8 @@ USAGE
 Use a request ID from the call's billing.request_ids, the X-XAPI-Request-Ids
 header, or the final xapi.usage SSE event.
 The receipt is visible only to the API key that made the request.
+actualCostUsd is the final platform charge. Zero cost does not prove a preview.
+Check the calling key's logs in the console for the preview label.
 
 "usage wait" polls through the normal finalization window. A 404 means the
 receipt is not finalized yet; invalid credentials and other permanent errors

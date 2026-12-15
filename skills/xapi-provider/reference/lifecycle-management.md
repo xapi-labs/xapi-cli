@@ -66,8 +66,15 @@ key permission no longer controls preview access.
 
 The parent and its Agents share the creator quota, with per-minute and
 daily limits. On 429, wait for the applicable reset. A preview costs zero
-on xAPI. The upstream provider may still charge. Check `X-XAPI-Billing: preview`
-(legacy `sandbox`) and `isPreviewCall: true` (legacy `isSandboxCall`) in usage.
+on xAPI. The upstream provider may still charge.
+
+For each ID in `billing.request_ids` from the JSON call result, use the
+calling key with `npx xapi-to usage wait <request-id>`. Read `actualCostUsd`
+for the final platform charge. Zero cost does not prove a preview. Action
+aggregates billing and the CLI receipt has no preview flag. Check the
+calling key's logs in the console for the preview label. On a direct Gateway
+response, check both `X-XAPI-Billing: preview` (legacy `sandbox`) and a zero
+`X-XAPI-Cost`.
 
 For an Agent with a live service, `--preview` includes preview results but
 does not pin a working revision. The ordinary service host can still charge
