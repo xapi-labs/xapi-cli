@@ -257,6 +257,9 @@ Older backends report this state as `SANDBOX`; the CLI accepts both.
 
 Use `--preview` on `list`, `search`, `categories`, `services`, `get`, `get-batch`
 or `call` to send `include_preview`. By default these commands omit previews.
+Use bare `--preview` or set it once to `true`, `1` or `yes`. The values
+`false`, `0` and `no` omit previews. An invalid or repeated value stops
+the command. This flag cannot simulate a transfer or other account change.
 An owner can test its own services. A parent uses **its own key** to discover
 and call eligible previews owned by a direct Agent. This gives the parent no
 publishing rights. An Agent cannot preview a sibling's or its parent's services.
@@ -955,10 +958,17 @@ the displayed balance. `VIRTUAL` alone does not identify a subaccount. Confirm
 the account with the issuer before generating a payment link.
 
 An Agent subaccount cannot top up directly, enable auto-recharge or withdraw.
+The `topup` command builds a private link locally without checking account
+eligibility. Only generate one after confirming the account is standalone.
 The parent signs in fully to **Console → Agents** to fund the Agent, recall
 available balance or collect settled earnings into the parent's earnings.
 `earnings transfer` reinvests earnings within the current account. An API key
 does not authorize parent management operations.
+
+Commands use the active key. The CLI rejects account selectors such as
+`--agent`, `--agent-id` and `--subaccount-id`. Check the key source with
+`xapi-to config show` before a transfer. Supply one non-empty
+`--idempotency-key` and reuse it only to retry the same transfer.
 
 ```bash
 xapi-to register                                        # create account, saves apiKey automatically

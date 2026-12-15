@@ -17,6 +17,7 @@ type SearchSort = (typeof VALID_SEARCH_SORTS)[number];
 // ── Subcommand help texts ────────────────────────────────────────────────────
 
 const PREVIEW_FLAG = `  --preview                 Include your own or your direct Agents' PREVIEW services
+                            Enable with true, 1 or yes. Disable with false, 0 or no.
                             Use the parent's key for its Agents. They share the creator quota.
                             No sibling or reverse access. Upstream charges may apply.
                             This flag does not pin a revision. Live calls can still cost money.`;
@@ -242,7 +243,11 @@ function positiveIntegerFlag(value: string | undefined, name: string): number | 
 
 /** --preview: also show/allow eligible PREVIEW services (formerly SANDBOX). */
 function previewFlag(flags: Record<string, string>): true | undefined {
-  return flags.preview === 'true' || undefined;
+  switch (flags.preview) {
+    case undefined: case 'false': case '0': case 'no': return undefined;
+    case 'true': case '1': case 'yes': return true;
+    default: err('Invalid --preview value', 'Use --preview, true/1/yes or false/0/no.');
+  }
 }
 
 /** Client options that carry include_preview in POST bodies when --preview is given. */

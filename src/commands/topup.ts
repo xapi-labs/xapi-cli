@@ -18,6 +18,7 @@ export const TOPUP_HELP = `xapi-to topup - Generate a private payment URL
 USAGE
   xapi-to topup [--amount <usd>] [--method stripe|x402]
 
+This command builds a link locally without checking account eligibility.
 Only generate a link for an eligible standalone account. If unsure, confirm
 the account with the key issuer first. An Agent subaccount cannot top up,
 enable auto-recharge or withdraw. Ask the parent to fund it in Console → Agents.

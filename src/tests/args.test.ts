@@ -43,4 +43,19 @@ describe('parseArgs', () => {
   it('preserves an empty space-form value instead of coercing to boolean', () => {
     expect(parseArgs(['x', '--q', '']).flags).toEqual({ q: '' });
   });
+
+  it('distinguishes explicit retry keys from bare flags and preserves their exact value', () => {
+    for (const flag of ['--idempotency-key', '--idempotencyKey']) {
+      expect(() => parseArgs([flag])).toThrow('requires a non-empty value');
+      expect(() => parseArgs([flag, '--format', 'json'])).toThrow('requires a non-empty value');
+      expect(() => parseArgs([flag + '='])).toThrow('requires a non-empty value');
+      expect(parseArgs([flag, 'true']).flags[flag.slice(2)]).toBe('true');
+      expect(parseArgs([flag + '=--retry-A']).flags[flag.slice(2)]).toBe('--retry-A');
+    }
+  });
+
+  it('leaves positional data after -- untouched', () => {
+    const data = ['--agent', '--preview', '--preview', '--idempotency-key'];
+    expect(parseArgs(['--', ...data])).toEqual({ positional: data, flags: {} });
+  });
 });

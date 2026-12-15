@@ -776,6 +776,17 @@ describe('--preview flag on the wire', () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  it('uses the same explicit boolean values for discovery and execution', async () => {
+    for (const preview of ['true', '1', 'yes', 'false', '0', 'no']) {
+      requests.length = 0;
+      const enabled = ['true', '1', 'yes'].includes(preview);
+      await actionList([], { preview });
+      await actionCall(['svc.op'], { input: '{}', preview });
+      expect(requests[0].url.searchParams.get('include_preview')).toBe(enabled ? 'true' : null);
+      expect(requests[1].body.include_preview).toBe(enabled ? true : undefined);
+    }
+  });
+
   for (const [name, run] of [
     ['list', (flags: Record<string, string>) => actionList([], flags)],
     ['search', (flags: Record<string, string>) => actionSearch(['x'], flags)],

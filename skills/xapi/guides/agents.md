@@ -8,6 +8,10 @@ amount. Only the key used for the call can read its finalized receipt with
 `npx xapi-to usage <request-id>`. A permissions error calls for checking the
 key's scopes, resource selection and IP allowlist with the parent.
 
+Commands use the active key. The CLI rejects `--agent` and `--agent-id`.
+If the intended account is unclear, stop and confirm it with the key issuer.
+Generating a payment link with `topup` does not verify account eligibility.
+
 The parent signs in fully to **Console → Agents**. An API key session cannot
 manage subaccounts. Use the existing-account option to attach an eligible
 standalone virtual account. Check the destination before confirming the
@@ -19,6 +23,8 @@ does not confirm attachment.
   balance to the parent. Outstanding holds can reduce the amount.
 - **Collect** moves the Agent's settled earnings to the parent's earnings.
   `earnings transfer` instead reinvests within the current account.
+  Supply a non-empty `--idempotency-key` once and reuse it only for a retry
+  of that same transfer. There is no transfer preview mode.
 - Agents cannot top up directly, enable auto-recharge or withdraw.
 - Disabling blocks new calls and can be reversed by enabling the Agent.
   Existing resources may keep incurring charges. Permanent closure cannot

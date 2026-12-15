@@ -45,6 +45,7 @@ import * as skillCmds from './commands/skill.ts';
 import * as workersCmds from './commands/workers.ts';
 const { OAUTH_HELP } = oauthCmds;
 import { parseArgs } from './args.ts';
+import { err } from './format.ts';
 
 // ── Help ──────────────────────────────────────────────────────────────────────
 
@@ -141,6 +142,7 @@ COMMANDS
 
 AGENT SUBACCOUNTS
   Use the Agent key issued by the parent for balance and usage.
+  Account selectors such as --agent and --agent-id are unsupported.
   For funding, the parent signs in to Console → Agents. Agents cannot top up directly.
   Use the parent's own key with --preview for direct Agents only. The creator quota
   is shared. Upstream charges may apply. The flag does not pin a revision.
@@ -194,7 +196,17 @@ EXAMPLES
 // ── Router ────────────────────────────────────────────────────────────────────
 
 async function main() {
-  const { positional, flags } = parseArgs(process.argv.slice(2));
+  let parsed;
+  try {
+    parsed = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    err(error instanceof Error ? error.message : 'Invalid command arguments');
+  }
+  const { positional, flags } = parsed;
+  // Never silently execute against the current key when another account was requested.
+  if (Object.keys(flags).some(key => /^(?:agent|sub[-_]?account|account)(?:[-_]?id)?$/i.test(key))) {
+    err('Unsupported account selector', 'Use the intended account’s key. For parent management, sign in to Console → Agents.');
+  }
 
   if (positional.length === 0) {
     console.log(HELP);
@@ -214,6 +226,10 @@ async function main() {
   }
 
   const [cmd, ...rest] = positional;
+
+  if ('preview' in flags && !['list', 'search', 'categories', 'services', 'get', 'get-batch', 'call'].includes(cmd)) {
+    err('--preview is only available for Action commands', 'It cannot simulate account changes or transfers.');
+  }
 
   switch (cmd) {
     // ── Action commands (top-level) ──
