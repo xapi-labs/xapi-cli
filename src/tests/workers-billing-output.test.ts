@@ -99,7 +99,7 @@ describe("Worker billing human output", () => {
   Daily budget            $10000000000000000000.00000001
   Budget remaining        $9999999999999999998.750000309999999999
   Settled                 $1.25000000
-  Reserved                —
+  Legacy request holds    —
   Estimated               $-0.000000300000000001
   Exposure                $1.249999700000000001
   Safety reserve          —
@@ -109,9 +109,9 @@ describe("Worker billing human output", () => {
   Reasons                 LOW_BALANCE
 
 Resource totals
-${'  Resource        Count  Settled      Reserved  Estimated  Exposure  Quality        Reasons'.padEnd(107)}
-  ──────────────  ─────  ───────────  ────────  ─────────  ────────  ─────────────  ───────────────────────
-  worker_runtime  1      $1.25000000  —         $0         —         INDETERMINATE  ESTIMATED_TOTAL_UNKNOWN
+${'  Resource        Count  Settled      Legacy request holds  Estimated  Exposure  Quality        Reasons'.padEnd(119)}
+  ──────────────  ─────  ───────────  ────────────────────  ─────────  ────────  ─────────────  ───────────────────────
+  worker_runtime  1      $1.25000000  —                     $0         —         INDETERMINATE  ESTIMATED_TOTAL_UNKNOWN
 ────────────────────────────────────────────────────────────────────────────────────────`);
     expect(rendered).not.toContain("1e+");
   });

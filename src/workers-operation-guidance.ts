@@ -54,15 +54,15 @@ export function workerLifecycleGuidance(dataValue: unknown): string[] {
     case "SUSPENDED":
     case "SUSPENDED_GRACE":
     case "PAUSED":
-      lines.push("Execution is paused. Retained storage is not deleted or refunded by pausing; retention charges may continue. Check the retention policy, reserve and deadlines.");
+      lines.push("Execution is paused. Retained storage is not deleted or refunded by pausing; retention charges may continue. Check the retention policy, retention funds and deadlines.");
       break;
     case "ACTIVE":
     case "LOW_BALANCE":
       lines.push(`Lifecycle ${state} is reported. This does not verify public availability or completion of a recently requested action.`);
-      if (state === "LOW_BALANCE") lines.push("Review the available balance and retention reserve before choosing a recovery action.");
+      if (state === "LOW_BALANCE") lines.push("Review the available balance and retention funds before choosing a recovery action.");
       break;
     case "DELETED":
-      lines.push("Lifecycle reports DELETED. Verify resource cleanup, final metering and reserve release separately; this state alone is not refund evidence.");
+      lines.push("Lifecycle reports DELETED. Verify resource cleanup, final metering and the release of resource pre-authorization and retention funds separately; this state alone is not refund evidence.");
       break;
     case "FAILED":
     case "TIMED_OUT":

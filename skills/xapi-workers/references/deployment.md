@@ -340,7 +340,7 @@ Native filesystem snapshots are a separate capability requiring the provider's
 `durable_object` scheduling policy; this local default-policy integration has
 not yet completed that adaptation.
 
-Container compute coverage and seven-day retention funding serve different
+Container compute coverage and seven-day retention funds serve different
 purposes. Use the server-returned resource funding quote and preserve existing
 Worker/DO protection. Sleeping compute does not prove that persistent storage,
 backup, image retention and cleanup are free; do not claim an ephemeral root

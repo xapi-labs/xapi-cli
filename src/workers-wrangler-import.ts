@@ -670,7 +670,7 @@ function resourceList(
       resources.push(previousResources.find(resource => resource.type === 'queue' && resource.bindingName === primary)!);
     if (typeof item.queue === 'string' && primary !== item.binding) {
       if (!bindingName(item.binding, `${prefix}queues.producers[${index}].binding`, entries, environment)) return;
-      compatibilityEntry(entries, "MANAGED", `${prefix}queues.producers[${index}]`, "Additional producer binding aliases the same owned Queue; no second resource or retention hold", {environment, bindingName: String(item.binding)});
+      compatibilityEntry(entries, "MANAGED", `${prefix}queues.producers[${index}]`, "Additional producer binding aliases the same owned Queue; no second resource or retention funds", {environment, bindingName: String(item.binding)});
       return;
     }
     add("queue", item.binding, `${prefix}queues.producers[${index}]`, item, new Set(["binding", "queue"]));

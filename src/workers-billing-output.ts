@@ -124,7 +124,7 @@ function overview(data: RecordValue): string[] {
           row("Meaning", data.settlementMeaning),
         ]
       : []),
-    row("Reserved", usd(data.reservedUsd)),
+    row("Legacy request holds", usd(data.reservedUsd)),
     row("Estimated", usd(data.estimatedUsd)),
     row("Exposure", usd(data.exposureUsd)),
     row("Safety reserve", usd(data.safetyReserveUsd)),
@@ -139,7 +139,7 @@ function overview(data: RecordValue): string[] {
         "Resource",
         "Count",
         customer ? "Accrued" : "Settled",
-        "Reserved",
+        "Legacy request holds",
         "Estimated",
         "Exposure",
         "Quality",
@@ -219,7 +219,7 @@ function forecast(data: RecordValue): string[] {
     row("Time to zero (hours)", data.timeToZeroHours),
     row("Safety reserve", usd(data.safetyReserveUsd)),
     row("Provider delay reserve", usd(data.providerDelayReserveUsd)),
-    row("Retention reserve", usd(data.retentionStorageReserveUsd)),
+    row("Retention storage margin", usd(data.retentionStorageReserveUsd)),
     row("Shutdown reserve", usd(data.asyncShutdownReserveUsd)),
     row("Provider outage", data.providerOutage),
   ];
