@@ -744,6 +744,8 @@ npx xapi-to workers secrets delete <worker-id> MODEL_KEY \
 
 For the dedicated deployment and cost-reconciliation workflow, install the bundled `xapi-workers` skill. Query `workers billing overview <worker-id> --env preview --json` and `workers billing ledger <worker-id> --env preview --all --json`. The latter follows all pages at one snapshot and fails instead of silently truncating; its completion flag only describes pagination. Reuse its `snapshotTime` with overview `--snapshot-time` before comparing totals. Customer accrued charges, platform-funded amounts and frozen reserves are distinct; missing observations are unknown, not zero. A snapshot covers its UTC billing day, not all history.
 
+For an environment with an `OPEN` running reserve, resource usage (KV, D1, R2, Durable Objects, Queues, Workflows, Containers) is posted to the ledger once an hour at a fixed minute per account, up to one hour after collection; "spent today", daily budget remaining, charts and the API Key's used amount lag accordingly. Amounts are the same as with five-minute posting, and the wallet still moves every five minutes through the reserve. Reconcile after the next hourly posting. Closing the reserve posts its waiting hour at once. Environments without an open reserve post every five minutes; Worker request/CPU charges are unchanged. See `xapi-workers/references/billing.md`.
+
 ## Inspect and manage
 
 ```bash
@@ -797,6 +799,8 @@ npx xapi-to workers delete <worker-id> --yes
 ```
 
 Whole-Worker deletion performs the owned resource cleanup, including disposable R2 objects, deletes upstream scripts/resources and retains the Worker deletion record. A low-level bucket deletion can still require an empty bucket; do not confuse it with the whole-Worker cleanup flow. Records have a 30-day retention window. A partial upstream failure leaves the Worker in `DELETING`; report the error and do not say the Worker is deleted or active. Environment lifecycle actions wait up to 120 seconds. If the response times out, the result is `UNKNOWN`; read `workers retention show <worker-id> --env ENV --format json` before deciding whether to retry. No lifecycle write is automatically replayed.
+
+A resource that Cloudflare no longer has is shown by `workers resources list` with `errorCode: "provider_resource_missing"` while `status` stays `ACTIVE`; the flag alone does not stop collection, storage charges or the reserve. Deleting the resource, environment or Worker, and system suspension, now finish when the object is proven gone (Cloudflare's exact read returns its product's 404 code in the recorded account); receipts carry `alreadyAbsent: true`. Outages, timeouts and rate limits still retry. Resume does not run over missing objects: `worker_script_missing_at_provider`, `queue_missing_at_provider` or `workflow_missing_at_provider` in `retention show --format json`. See `xapi-workers/references/lifecycle.md#resources-cloudflare-no-longer-has`.
 
 ## D1 and R2 data location
 

@@ -56,9 +56,21 @@ in the existing bounded metering diagnostic. On an older backend, the CLI displa
 legacy observations and marks aggregate totals/coverage unavailable; it does not
 invent totals or a complete cutoff. Money still comes from overview/ledger.
 
-Ledger/overview cover the snapshot's UTC billing day, not all history. Respect returned `rangeMetadata` and freshness. For historical days select the required supported snapshot; do not assume old snapshots remain queryable forever. For a ledger over the CLI page limit, manually page `--limit 100 --cursor <opaque-cursor> --snapshot-time <same-time>`, preserving `--metric`/`--resource-id`; verify unique IDs and `hasMore: false`. Never decode or synthesize cursors.
+Ledger/overview cover the snapshot's UTC billing day, not all history. A ledger row belongs to the UTC day it was posted, which can be later than its usage window (see [when usage reaches the ledger](#when-usage-reaches-the-ledger)). Respect returned `rangeMetadata` and freshness. For historical days select the required supported snapshot; do not assume old snapshots remain queryable forever. For a ledger over the CLI page limit, manually page `--limit 100 --cursor <opaque-cursor> --snapshot-time <same-time>`, preserving `--metric`/`--resource-id`; verify unique IDs and `hasMore: false`. Never decode or synthesize cursors.
 
 Compare only the same host, Worker, environment, UTC day and filter scope. A resource-filtered ledger cannot equal a whole-environment overview. Keep decimal strings exact; use decimal arithmetic or integer minor units at the API's declared precision, not binary floating point. Preserve negative adjustments and entry funding classifications. For quantities, follow `adjustsEntryId` revision chains and metric semantics; do not sum successive cumulative observations as independent operations. For money, retain signed deltas. Preserve each entry's historical price version rather than repricing old usage with today's book. Sum comparable customer charges against `customerAccruedUsd`, and ledger net against `ledgerNetUsd`; don't count freeze/release transfers as consumption. If classification is missing, report the funding split unknown.
+
+## When usage reaches the ledger
+
+Resource usage (KV, D1, R2, Durable Objects, Queues, Workflows, Container Applications) is collected in five-minute buckets. When it is posted to the ledger depends on the environment's running reserve:
+
+- **Running reserve `OPEN`:** resource usage is posted once an hour, at a fixed minute of the hour per account, up to one hour after collection. Each five-minute bucket still gets its own ledger row; amounts, price snapshots and receipts are the same as with five-minute posting. R2 infrequent-access metrics (`R2_IA_*`) are posted at once.
+- **No running reserve, or reserve `CLOSING`/`RELEASED`:** usage is posted as soon as it is collected, every five minutes, debited from the balance directly.
+- **Worker request/CPU charges:** unchanged by the reserve.
+
+For an `OPEN`-reserve environment, these lag by up to one hour: ledger rows, "spent today", daily budget remaining, spending charts and the API Key's used amount. Usage collected in the last hour before 00:00 UTC and posted after midnight is on the next UTC day's ledger. `billing usage` reads collected buckets, so its quantities appear before the ledger rows.
+
+These do not lag: the wallet still moves every five minutes, because the reserve is topped up from the balance as unposted usage grows and its frozen amount drops back when the hour is posted; balance plus reserve is the same as with five-minute posting. The daily budget check adds the unposted estimate to what was posted today. Time-to-zero risk notices use the usage collected in the last hour, not the posting time. Closing the reserve (all its resources confirmed deleted) posts its waiting hour at once.
 
 ## Interpret money correctly
 
@@ -77,17 +89,19 @@ A five-minute collection schedule is not a promise that Cloudflare will expose a
 
 If a known operation is absent, preserve its resource identity and time window, then take a later bounded snapshot. Compare the same resource, dataset, window, and latest revisions. If facts subsequently arrive, check that the ledger charges only the change in cumulative usage and keeps the original price snapshot. Do not count old and revised quantities as separate operations, force a new deployment, change prices, or restart resources just to make a bill appear. Stop polling at the stated observation deadline and report the missing evidence; do not claim free usage or a collection bug without matching query/response evidence.
 
+Cloudflare's usage analytics answer a deleted resource and an idle one the same way (no rows, no error). If `workers resources list` shows the resource with `errorCode: "provider_resource_missing"`, the Cloudflare object is gone; see [resources Cloudflare no longer has](lifecycle.md#resources-cloudflare-no-longer-has).
+
 For a real discrepancy, give the operator the exact resource/window and sanitized cursor/error metadata. Distinguish a provider data delay, a query/identity mismatch, a mapping failure, and a settlement failure before proposing a fix. Never promise a universal provider reporting delay based on one test.
 
 ## Real cost experiment
 
-Capture baseline snapshot and full ledger. Perform a bounded, named business operation; record request/job/object IDs and UTC times. Poll collection within a bounded window and capture a second full ledger plus same-snapshot overview. Identify new and adjusted entries, rather than subtracting rounded UI totals. Account for background jobs, retries, asynchronous CPU and delayed storage facts. If crossing UTC midnight, reconcile each day separately.
+Capture baseline snapshot and full ledger. Perform a bounded, named business operation; record request/job/object IDs and UTC times. Poll collection within a bounded window and capture a second full ledger plus same-snapshot overview. For an environment with an `OPEN` running reserve, resource usage reaches the ledger up to one hour after collection: take the second ledger after the next hourly posting, or report the window as not yet posted rather than as zero. Identify new and adjusted entries, rather than subtracting rounded UI totals. Account for background jobs, retries, asynchronous CPU and delayed storage facts. If crossing UTC midnight, reconcile each day separately.
 
 Report: observed operation counts; customer charge; platform-funded cost; reservation changes; unknown/missing metrics; whether storage day and provider invoice are finalized. Attach sanitized raw responses. Don't claim an exact per-operation price when background traffic or delayed attribution prevents it.
 
 ## Protected retention funds and operating reserves
 
-Both Preview and Production prepare a conservative seven-day retention quote, using the existing twofold cushion: `(daily reference cost × 7 + cleanup allowance) × 2`, rounded upward to cents. Frozen funds remain user money, not consumption. Protected retention funds cover overdue preservation and cleanup; ordinary operating charges use their operating reserve and available account balance. They do not consume the protected retention hold.
+Both Preview and Production prepare a conservative seven-day retention quote, using the existing twofold cushion: `(daily reference cost × 7 + cleanup allowance) × 2`, rounded upward to cents. Frozen funds remain user money, not consumption. Protected retention funds cover overdue preservation and cleanup; ordinary operating charges use their operating reserve and available account balance. They do not consume the protected retention hold. While the operating reserve is `OPEN`, its resource usage is posted hourly and the reserve holds the unposted amount meanwhile; see [when usage reaches the ledger](#when-usage-reaches-the-ledger).
 
 After entering retention, at least 168 full hours are protected. An estimate shortfall during that guarantee is recorded as platform risk, not grounds for early deletion. After the minimum, resources remain preserved while spendable retention funds remain; system cleanup begins only after exhaustion. Cleanup allowance is separate from spendable preservation funds.
 
