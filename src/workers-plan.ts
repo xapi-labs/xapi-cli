@@ -707,7 +707,7 @@ function planCostImpact(
   const notes = [
     "The daily budget is a risk-control target, not a hard spending cap or predicted charge; observation and edge propagation can delay enforcement.",
     "Worker and managed-resource charges depend on measured usage; plan does not invent traffic or storage assumptions.",
-    "The server calculates refundable retention reserves and checks available funds atomically. A client price quote is informational, not a prerequisite product selection. READY is not balance or provider admission.",
+    "The server calculates refundable retention funds and resource pre-authorization and checks available funds atomically. A client price quote is informational, not a prerequisite product selection. READY is not balance or provider admission.",
   ];
   if (currentDailyBudgetUsd === null) {
     notes.push("The current environment has no user-selected daily budget (unlimited); no numeric budget delta is available.");

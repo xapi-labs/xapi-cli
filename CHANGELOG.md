@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.6](https://github.com/xapi-labs/xapi-cli/compare/v0.3.5...v0.3.6) (2026-12-09)
+
+
+### Bug Fixes
+
+* **cli:** align scope hints with Worker write including data export ([5a20fcd](https://github.com/xapi-labs/xapi-cli/commit/5a20fcd4d467203dfc88c132f61e5ea3d247a9ba))
+* **cli:** explain API key permission and scope failures ([9d3ccd7](https://github.com/xapi-labs/xapi-cli/commit/9d3ccd7e9dbd489d58d60471b69a91e05115eeff))
+* **skill:** explain that workers:write includes Worker data export ([ed582fa](https://github.com/xapi-labs/xapi-cli/commit/ed582faf2da8aedb3510503885ce148178d37368))
+
 ## [0.3.5](https://github.com/xapi-labs/xapi-cli/compare/v0.3.4...v0.3.5) (2026-12-08)
 
 

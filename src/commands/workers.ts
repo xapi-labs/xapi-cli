@@ -193,14 +193,14 @@ PUSH FLAGS
   --env preview                         Required; production uses workers promote
   --config PATH                         Explicit xapi.worker.json path
   --non-interactive                     CI mode; never bypasses BLOCKED checks
-  --retention-price-version VERSION     Current freeze quote; no separate policy acceptance required
+  --retention-price-version VERSION     Current retention funds quote; no separate policy acceptance required
 
 PROMOTE FLAGS
   --to production                       Required explicit production target
   --artifact ARTIFACT_ID                ACTIVE preview Artifact (default: latest)
   --config PATH                         Explicit xapi.worker.json path
   --non-interactive                     CI mode after all production preflights pass
-  --retention-price-version VERSION     Explicit accepted freeze quote for new production resources
+  --retention-price-version VERSION     Explicit accepted retention funds quote for new production resources
 
 ROLLBACK FLAGS
   --env preview|production              Environment whose code will be rolled back
@@ -882,7 +882,7 @@ async function runWorkersCommand(
       if (!id || extra.length || !["show", "quote", "accept", "resume", "delete"].includes(action)) err("usage: workers retention show|quote|accept|resume|delete <worker-id> --env ENV");
       const env = environment(flags.env);
       const retentionOutputMode = workerBillingOutputMode(flags);
-      if (["accept", "delete"].includes(action) && flags.yes !== "true") err("--yes is required to accept automatic reserve-exhaustion deletion or delete this environment");
+      if (["accept", "delete"].includes(action) && flags.yes !== "true") err("--yes is required to accept automatic deletion after retention funds are exhausted or delete this environment");
       const result = await client.workerRetention(options(), id, env,
         action === "quote" ? `/quote/${encodeURIComponent(flags.type || "WORKER")}` : action === "accept" ? "/accept" : action === "show" ? "" : "/actions",
         action === "accept" ? { policyVersion: "retention-v3", automaticDeletionAccepted: true, priceVersion: required(flags["price-version"], "--price-version") } : ["show", "quote"].includes(action) ? undefined : { action });
@@ -890,15 +890,15 @@ async function runWorkersCommand(
       else {
         const state = result.lifecycle || result;
         console.log(`Worker ${id} · ${env}\nState: ${state.state || (result.enabled === false ? "retention disabled" : "quote / policy")}`);
-        for (const [label, key] of [["Available balance", "availableBalanceUsd"], ["Freeze quote", "freezeUsd"], ["Available after freeze (estimate)", "availableAfterFreezeUsd"], ["Reserve target", "targetUsd"], ["Reserve remaining", "remainingUsd"], ["Reserve consumed", "consumedUsd"], ["Reserve released", "releasedUsd"]]) {
+        for (const [label, key] of [["Available balance", "availableBalanceUsd"], ["Retention funds quote", "freezeUsd"], ["Available after freeze (estimate)", "availableAfterFreezeUsd"], ["Retention funds target", "targetUsd"], ["Retention funds remaining", "remainingUsd"], ["Retention funds consumed", "consumedUsd"], ["Retention funds released", "releasedUsd"]]) {
           if (result[key] != null) console.log(`${label}: $${result[key]}`);
         }
         if (result.priceVersion) console.log(`Price version: ${result.priceVersion}`);
         if (result.retentionHours) console.log(`Legacy retention estimate: ${result.retentionHours} hours. This does not authorize automatic deletion.`);
-        if (result.estimateBasisHours) console.log(`Freeze estimate basis: ${result.estimateBasisHours} hours; minimum preservation is seven full days, not a fixed deletion deadline.`);
+        if (result.estimateBasisHours) console.log(`Retention funds estimate basis: ${result.estimateBasisHours} hours; minimum preservation is seven full days, not a fixed deletion deadline.`);
         if (result.policyVersion === "retention-v3" || state.retentionPolicyVersion === "retention-v3") {
           console.log("Manual recovery does not happen just by recharging. At least seven full days are protected; afterward, remaining spendable retention funds extend preservation until exhausted, then system cleanup applies. User deletion is unavailable during financial retention; add sufficient funds and explicitly recover first. System cleanup remains independent.");
-          if (result.environmentDeposit?.fundingMode === 'UNIFIED_WORKER_DEPOSIT_V1') console.log(`Environment deposit remaining: $${result.environmentDeposit.remainingUsd}; frozen funds are not an additional fee.`);
+          if (result.environmentDeposit?.fundingMode === 'UNIFIED_WORKER_DEPOSIT_V1') console.log(`Resource pre-authorization remaining: $${result.environmentDeposit.remainingUsd}; frozen funds are your own money, not an additional fee.`);
           if (result.reserveBudget) console.log(`Remaining for retention: $${result.reserveBudget.retentionSpendableUsd ?? "unknown"}; cleanup allowance: $${result.reserveBudget.cleanupReserveUsd ?? "unknown"}`);
         }
         if (result.reserveBudget?.minimumRetentionUntil) console.log(`Minimum preservation ends: ${result.reserveBudget.minimumRetentionUntil}; system cleanup also requires exhausted spendable retention funds.`);
