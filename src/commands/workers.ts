@@ -59,6 +59,7 @@ import {
 import { loadWorkerProject, WorkerProjectConfigError } from "../workers-project.ts";
 import { WorkerProjectBuildError } from "../workers-project-build.ts";
 import { planD1Migrations, publicD1MigrationPlan, applyD1Migrations, D1MigrationError } from "../workers-d1-migrations.ts";
+import { applyWorkerSecretsWithPlan, formatWorkerSecretsPlan } from "../workers-secrets-plan.ts";
 import { exportWorkerData, DataExportError } from '../workers-data-export.ts';
 
 export const WORKERS_HELP = `xapi-to workers - Deploy and manage xAPI-hosted Cloudflare Workers
@@ -137,7 +138,7 @@ RESOURCES, BILLING, AND LIFECYCLE
   secrets list <worker-id> --env preview|production
   secrets status <worker-id> --env preview|production
   secrets set <worker-id> <NAME> --env ENV (--from-env VARIABLE | --stdin | --env-file .env)
-  secrets apply <worker-id> --env ENV --env-file .env [--delete OLD_NAME,OTHER_NAME]
+  secrets apply <worker-id> --env ENV [--env-file .env] [--delete OLD_NAME,OTHER_NAME] [--dry-run] [--yes] [--non-interactive]
   secrets delete <worker-id> <NAME> --env ENV --yes
   provider-status
   capabilities
@@ -2012,18 +2013,36 @@ async function runWorkersCommand(
         return;
       }
       if(action==="apply") {
-        assertFlags(flags,["env","env-file","delete"]);
-        const id=oneId(secretArgs,"usage: xapi-to workers secrets apply <worker-id> --env ENV --env-file .env [--delete NAME,NAME]");
-        if(!flags['env-file']||flags['env-file']==='true')err('--env-file requires a path');
-        const values=parseWorkerSecretEnv(await readFile(resolve(flags['env-file']),'utf8'));
-        const deletes=(flags.delete&&flags.delete!=='true'?flags.delete.split(',').map(name=>name.trim()).filter(Boolean):[]);
-        if(!Object.keys(values).length&&!deletes.length)err('secret apply input is empty');
+        assertFlags(flags,["env","env-file","delete","yes","non-interactive","dry-run"]);
+        const id=oneId(secretArgs,"usage: xapi-to workers secrets apply <worker-id> --env ENV [--env-file .env] [--delete NAME,NAME] [--dry-run] [--yes] [--non-interactive]");
+        for (const flag of ["yes", "non-interactive", "dry-run"]) {
+          if (flags[flag] && flags[flag] !== "true") err(`--${flag} does not accept a value`);
+        }
+        if(flags['env-file']==='true'||flags['env-file']==='')err('--env-file requires a path');
+        if(flags.delete==='true'||flags.delete==='')err('--delete requires a comma-separated list of secret names');
+        const values=flags['env-file']?parseWorkerSecretEnv(await readFile(resolve(flags['env-file']),'utf8')):Object.create(null);
+        const deletes=(flags.delete?flags.delete.split(',').map(name=>name.trim()).filter(Boolean):[]);
+        if(!Object.keys(values).length&&!deletes.length)err('secret apply input is empty; provide --env-file and/or --delete');
         const duplicates=deletes.filter(name=>Object.hasOwn(values,name));
         if(duplicates.length)err(`cannot set and delete the same secret: ${duplicates.join(', ')}`);
-        output(await client.applyWorkerSecrets(options(),id,environment(flags.env),[
-          ...Object.entries(values).map(([name,value])=>({name,value})),
-          ...deletes.map(name=>({name,delete:true})),
-        ]));
+        const selectedEnv = environment(flags.env) as "preview" | "production";
+        const activeFormat = (flags.format || getFormat()) as OutputFormat;
+        const result = await applyWorkerSecretsWithPlan({
+          workerId: id,
+          environment: selectedEnv,
+          values,
+          deletes,
+          clientOptions: options(),
+          client,
+          dryRun: flags["dry-run"] === "true",
+          yes: flags.yes === "true",
+          nonInteractive: flags["non-interactive"] === "true",
+          onPlan: (plan) => {
+            if (activeFormat === "json") console.error(JSON.stringify(plan));
+            else console.error(formatWorkerSecretsPlan(plan));
+          },
+        });
+        output(result, flags.format as OutputFormat | undefined);
         return;
       }
       if (action === "delete") {

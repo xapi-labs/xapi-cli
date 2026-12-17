@@ -47,6 +47,7 @@ import * as skillCmds from './commands/skill.ts';
 import * as workersCmds from './commands/workers.ts';
 const { OAUTH_HELP } = oauthCmds;
 import { parseArgs } from './args.ts';
+import { withHttpSession } from './client.ts';
 import { err } from './format.ts';
 
 // ── Help ──────────────────────────────────────────────────────────────────────
@@ -368,7 +369,7 @@ async function main() {
   }
 }
 
-main().catch(e => {
+withHttpSession(() => main()).catch(e => {
   console.error(JSON.stringify({ error: 'fatal', message: e.message }));
   process.exit(1);
 });
