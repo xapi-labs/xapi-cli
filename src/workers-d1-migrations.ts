@@ -21,6 +21,7 @@ import {
 } from "./workers-project.ts";
 import { readWranglerEventConfig } from "./workers-wrangler-import.ts";
 import type { WorkersClientOptions } from "./workers-client.ts";
+import { buildD1TimeTravelRestoreCommand } from "./workers-d1-time-travel.ts";
 
 /** Cloudflare D1 enforces a 100 KB limit on each individual SQL statement. */
 export const MAX_D1_SQL_STATEMENT_BYTES = 100 * 1024;
@@ -270,6 +271,13 @@ export interface D1MigrationClient {
     resourceId: string,
     table: string,
   ): Promise<unknown>;
+  getWorkerD1TimeTravelBookmark?(
+    options: WorkersClientOptions,
+    id: string,
+    environment: string,
+    resourceId: string,
+    timestamp?: string,
+  ): Promise<unknown>;
 }
 
 /** Another write on this database, or an earlier attempt of this file, is still running. */
@@ -341,6 +349,8 @@ export class D1MigrationError extends Error {
     public readonly completed: unknown[],
     public readonly failedMigration: string | undefined,
     public readonly cause: unknown,
+    public readonly preMigrationBookmark: string | null = null,
+    public readonly restoreCommand?: string,
   ) {
     super(message);
     this.name = "D1MigrationError";
@@ -349,14 +359,50 @@ export class D1MigrationError extends Error {
     return {
       completed: this.completed,
       failedMigration: this.failedMigration,
+      preMigrationBookmark: this.preMigrationBookmark,
+      ...(this.restoreCommand ? { restoreCommand: this.restoreCommand } : {}),
       ...(this.cause instanceof HttpError
         ? { httpStatus: this.cause.status }
         : {}),
       ...(this.cause instanceof RequestTimeoutError
         ? { timeoutMs: this.cause.timeoutMs }
         : {}),
-      next: "Inspect the error and remote migration ledger before retrying uncertain SQL. Completed files are not rolled back; Worker deployment remains a separate operation.",
+      next: this.restoreCommand
+        ? `Inspect the error and remote migration ledger before retrying uncertain SQL. Completed files are not rolled back automatically; to restore D1 to its pre-migration state run: ${this.restoreCommand}`
+        : "Inspect the error and remote migration ledger before retrying uncertain SQL. Completed files are not rolled back; Worker deployment remains a separate operation.",
     };
+  }
+}
+
+async function capturePreMigrationBookmark(
+  api: D1MigrationClient,
+  options: WorkersClientOptions,
+  workerId: string,
+  environment: "preview" | "production",
+  resourceId: string,
+): Promise<string | null> {
+  if (typeof api.getWorkerD1TimeTravelBookmark !== "function") return null;
+  try {
+    const response: any = await api.getWorkerD1TimeTravelBookmark(
+      options,
+      workerId,
+      environment,
+      resourceId,
+    );
+    return typeof response?.bookmark === "string" && response.bookmark.trim()
+      ? response.bookmark.trim()
+      : null;
+  } catch (error) {
+    // Gracefully degrade when an older backend does not expose Time Travel
+    // (404/405), when an alpha D1 database does not support Time Travel (400),
+    // or when CF cannot provide an initial bookmark before the first write.
+    if (
+      error instanceof HttpError &&
+      [400, 404, 405, 502, 503].includes(error.status)
+    ) {
+      return null;
+    }
+    throw error;
   }
 }
 
@@ -368,6 +414,8 @@ export async function applyD1Migrations(
 ) {
   const completed: unknown[] = [];
   let failedMigration: string | undefined;
+  let preMigrationBookmark: string | null = null;
+  let restoreCommand: string | undefined;
   try {
     const response: any = await api.listWorkerResources(
       options,
@@ -389,10 +437,12 @@ export async function applyD1Migrations(
       throw new Error(
         `Exactly one ACTIVE D1 binding ${plan.bindingName} is required in ${plan.environment}; inspect workers resources list and reuse the existing resource if present`,
       );
+    const resourceId = matches[0].id;
     const ledgers = new Map<string, Awaited<ReturnType<typeof remoteLedger>>>();
     for (const table of new Set(plan.migrations.map((migration) => migration.table)))
-      ledgers.set(table, await remoteLedger(api, options, workerId, plan.environment, matches[0].id, table));
+      ledgers.set(table, await remoteLedger(api, options, workerId, plan.environment, resourceId, table));
     let skipped = 0;
+    let bookmarkAttempted = false;
     for (const migration of plan.migrations) {
       failedMigration = migration.name;
       const ledger = ledgers.get(migration.table);
@@ -405,12 +455,30 @@ export async function applyD1Migrations(
         skipped++;
         continue;
       }
+      if (!bookmarkAttempted) {
+        bookmarkAttempted = true;
+        preMigrationBookmark = await capturePreMigrationBookmark(
+          api,
+          options,
+          workerId,
+          plan.environment,
+          resourceId,
+        );
+        if (preMigrationBookmark) {
+          restoreCommand = buildD1TimeTravelRestoreCommand({
+            workerId,
+            environment: plan.environment,
+            bindingName: plan.bindingName,
+            bookmark: preMigrationBookmark,
+          });
+        }
+      }
       const { result, retries }: { result: any; retries: number } = await sendMigration(() =>
         api.applyWorkerD1Migration(
           options,
           workerId,
           plan.environment,
-          matches[0].id,
+          resourceId,
           { table: migration.table, name: migration.name, sql: migration.sql },
         ),
       );
@@ -427,6 +495,8 @@ export async function applyD1Migrations(
       bindingName: plan.bindingName,
       remoteLedger: [...ledgers.values()].every(Boolean) ? "CHECKED" : "UNAVAILABLE",
       skipped,
+      preMigrationBookmark,
+      ...(restoreCommand ? { restoreCommand } : {}),
       completed,
     };
   } catch (error) {
@@ -435,6 +505,8 @@ export async function applyD1Migrations(
       completed,
       failedMigration,
       error,
+      preMigrationBookmark,
+      restoreCommand,
     );
   }
 }

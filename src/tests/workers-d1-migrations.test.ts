@@ -494,3 +494,103 @@ test("planD1Migrations rejects single SQL statements over 100 KB while allowing 
   expect(plan.migrations[0].statementCount).toBe(3);
   expect(plan.migrations[0].sizeBytes).toBeGreaterThan(MAX_D1_SQL_STATEMENT_BYTES);
 });
+
+test("apply captures preMigrationBookmark once before first pending migration and preserves it on failure", async () => {
+  const { root, project } = fixture();
+  sql(root, "preview-sql", "0001.sql", "SELECT 1;");
+  sql(root, "preview-sql", "0002.sql", "SELECT 2;");
+  const plan = planD1Migrations(project, "preview", "DB");
+  const events: string[] = [];
+  const result = await applyD1Migrations(
+    {
+      async listWorkerResources() { return activeDb; },
+      async listWorkerD1Migrations() {
+        return { applied: [{ name: "0001.sql", sha256: plan.migrations[0].sha256 }], unsettled: [] };
+      },
+      async getWorkerD1TimeTravelBookmark() {
+        events.push("bookmark");
+        return { bookmark: "bm-pre-migration" };
+      },
+      async applyWorkerD1Migration(_o, _w, _e, _r, input) {
+        events.push(`apply:${input.name}`);
+        return { status: "APPLIED", remote: true };
+      },
+    },
+    { apiHost: "api.test.xapi.to", apiKey: "test" },
+    "worker",
+    plan,
+  );
+  expect(events).toEqual(["bookmark", "apply:0002.sql"]);
+  expect(result.skipped).toBe(1);
+  expect(result.preMigrationBookmark).toBe("bm-pre-migration");
+  expect(result.restoreCommand).toContain("--bookmark bm-pre-migration");
+
+  try {
+    await applyD1Migrations(
+      {
+        async listWorkerResources() { return activeDb; },
+        async getWorkerD1TimeTravelBookmark() {
+          return { bookmark: "bm-before-fail" };
+        },
+        async applyWorkerD1Migration() {
+          throw new HttpError(400, "syntax error");
+        },
+      },
+      { apiHost: "api.test.xapi.to", apiKey: "test" },
+      "worker",
+      plan,
+    );
+    throw new Error("expected failure");
+  } catch (error) {
+    expect(error).toBeInstanceOf(D1MigrationError);
+    expect((error as D1MigrationError).details).toMatchObject({
+      preMigrationBookmark: "bm-before-fail",
+      restoreCommand: expect.stringContaining("--bookmark bm-before-fail"),
+    });
+  }
+});
+
+test("apply skips bookmark fetch when all migrations are skipped and degrades cleanly on 404 legacy backend", async () => {
+  const { root, project } = fixture();
+  sql(root, "preview-sql", "0001.sql", "SELECT 1;");
+  const plan = planD1Migrations(project, "preview", "DB");
+  let bookmarkCalls = 0;
+  const skippedRes = await applyD1Migrations(
+    {
+      async listWorkerResources() { return activeDb; },
+      async listWorkerD1Migrations() {
+        return { applied: [{ name: "0001.sql", sha256: plan.migrations[0].sha256 }], unsettled: [] };
+      },
+      async getWorkerD1TimeTravelBookmark() {
+        bookmarkCalls++;
+        return { bookmark: "should-not-be-called" };
+      },
+      async applyWorkerD1Migration() {
+        throw new Error("should not apply");
+      },
+    },
+    { apiHost: "api.test.xapi.to", apiKey: "test" },
+    "worker",
+    plan,
+  );
+  expect(bookmarkCalls).toBe(0);
+  expect(skippedRes.skipped).toBe(1);
+  expect(skippedRes.preMigrationBookmark).toBeNull();
+
+  const legacyRes = await applyD1Migrations(
+    {
+      async listWorkerResources() { return activeDb; },
+      async getWorkerD1TimeTravelBookmark() {
+        throw new HttpError(404, "Cannot GET .../d1/time-travel/bookmark");
+      },
+      async applyWorkerD1Migration() {
+        return { status: "APPLIED", remote: true };
+      },
+    },
+    { apiHost: "api.test.xapi.to", apiKey: "test" },
+    "worker",
+    plan,
+  );
+  expect(legacyRes.preMigrationBookmark).toBeNull();
+  expect(legacyRes.completed).toHaveLength(1);
+});
