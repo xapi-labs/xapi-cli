@@ -101,8 +101,11 @@ password-manager read MODEL_KEY | \
 Apply a local env file in one Cloudflare provider version:
 
 ```sh
-xapi workers secrets apply <worker-id> --env preview --env-file .env.worker
+xapi workers secrets apply <worker-id> --env preview --env-file .env.worker --dry-run
+xapi workers secrets apply <worker-id> --env preview --env-file .env.worker [--delete OLD_KEY] [--yes]
 ```
+
+`secrets apply` reads existing live secret names first and previews an ADD / UPDATE / DELETE plan without ever echoing plaintext values (warnings are shown upfront if total mutations exceed Cloudflare's current 100-item bulk request limit). Interactive terminals prompt before applying; non-interactive or CI runs must pass `--yes` explicitly after reviewing the plan (`--dry-run` inspects the plan with zero writes).
 
 The env file must remain outside source control. The CLI reads it in memory and creates no plaintext temporary file. Do not pass values as command arguments, echo them, include them in JSON output, or enable HTTP debug/body logging.
 

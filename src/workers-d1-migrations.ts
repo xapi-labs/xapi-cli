@@ -10,6 +10,7 @@ import { relative, resolve } from "node:path";
 import { z } from "zod";
 import {
   HttpError,
+  RETRY_AFTER_MAX_WAIT_MS,
   RequestTimeoutError,
   backoffDelayMs,
   isRetryableRequestError,
@@ -297,6 +298,7 @@ async function sendMigration(send: () => Promise<unknown>) {
       const transient = !waiting && isRetryableRequestError(error) && transientRetries < TRANSIENT_RETRIES;
       if ((!waiting && !transient) || Date.now() >= deadline) throw error;
       const retryAfter = error instanceof HttpError ? error.retryAfterMs : undefined;
+      if (!waiting && retryAfter !== undefined && retryAfter > RETRY_AFTER_MAX_WAIT_MS) throw error;
       const delayMs = waiting
         ? Math.min(5_000, backoffDelayMs(Math.min(conflictWaits + 1, 4), retryAfter))
         : backoffDelayMs(Math.min(transientRetries, 4), retryAfter);

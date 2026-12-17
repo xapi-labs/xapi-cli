@@ -2,6 +2,7 @@
  * HTTP client - thin wrapper around fetch with timeout/retry
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Agent, fetch as undiciFetch, type Dispatcher } from 'undici/index.js';
 import { scheme, assertAllowedHost, cliCommand } from './config.ts';
 import { lstat, open, rm } from 'node:fs/promises';
@@ -116,6 +117,7 @@ const TRANSFER_IDLE_TIMEOUT_MS = 60_000;
 const IDEMPOTENT_RETRIES = 2;       // up to 3 attempts total
 const RETRY_BASE_DELAY_MS = 500;
 const RETRY_MAX_DELAY_MS = 8_000;
+export const RETRY_AFTER_MAX_WAIT_MS = 60_000;
 
 export interface ClientOptions {
   actionHost: string;
@@ -227,10 +229,10 @@ function transferIdleTimeoutMs(): number {
     : TRANSFER_IDLE_TIMEOUT_MS;
 }
 
-/** Exponential backoff with half-jitter, honoring a server Retry-After when present. */
+/** Exponential backoff with half-jitter, honoring a server Retry-After up to 60s when present. */
 export function backoffDelayMs(attempt: number, retryAfterMs?: number): number {
   if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs >= 0) {
-    return Math.min(retryAfterMs, RETRY_MAX_DELAY_MS);
+    return Math.min(retryAfterMs, RETRY_AFTER_MAX_WAIT_MS);
   }
   const capped = Math.min(retryBaseDelayMs() * 2 ** attempt, RETRY_MAX_DELAY_MS);
   return capped / 2 + Math.random() * (capped / 2);
@@ -287,47 +289,78 @@ function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
 // A scoped dispatcher prevents fetch from reintroducing
 // its own 300-second parser deadlines. The request AbortSignal owns the deadline.
 class RequestDeadlineAgent extends Agent {
-  progress?: () => void;
   constructor() { super({ headersTimeout: 0, bodyTimeout: 0 }); }
   override dispatch(options: Agent.DispatchOptions, handler: Dispatcher.DispatchHandlers): boolean {
-    const progress = this.progress;
-    const originalBody = options.body;
-    // fetch can serialize JSON as one large chunk. Split only the transport
-    // iterator so socket backpressure can report progress on slow uploads too.
-    const body = progress && originalBody && (
-      typeof originalBody === 'string' || originalBody instanceof Uint8Array ||
-      Symbol.asyncIterator in Object(originalBody)
-    ) ? Readable.from((async function* () {
-      const chunks = typeof originalBody === 'string' || originalBody instanceof Uint8Array
-        ? [originalBody] : originalBody as AsyncIterable<Uint8Array>;
-      for await (const chunk of chunks) {
-        const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
-        for (let offset = 0; offset < bytes.length; offset += 65_536)
-          yield bytes.subarray(offset, offset + 65_536);
-      }
-    })(), { objectMode: false, highWaterMark: 65_536 }) : originalBody;
-    // Observe bytes actually sent/received by Node's transport, not FormData
-    // construction. Bind original methods: some handlers use private fields.
-    const monitored = progress ? new Proxy(handler, {
-      get(target, key) {
-        const value = Reflect.get(target, key);
-        if (['onBodySent', 'onResponseStarted', 'onHeaders', 'onData'].includes(String(key))) {
-          return (...args: any[]) => {
-            progress();
-            return typeof value === 'function' ? value.apply(target, args) : undefined;
-          };
+    return super.dispatch({ ...options, headersTimeout: 0, bodyTimeout: 0 }, handler);
+  }
+  /** Wrap one dispatch with isolated progress callbacks so concurrent requests
+   * sharing this Agent pool never overwrite each other's idle deadline timer. */
+  withProgress(progress: () => void): Dispatcher {
+    const dispatcher: Dispatcher = Object.create(this);
+    dispatcher.dispatch = (options: Agent.DispatchOptions, handler: Dispatcher.DispatchHandlers): boolean => {
+      const originalBody = options.body;
+      // fetch can serialize JSON as one large chunk. Split only the transport
+      // iterator so socket backpressure can report progress on slow uploads too.
+      const body = originalBody && (
+        typeof originalBody === 'string' || originalBody instanceof Uint8Array ||
+        Symbol.asyncIterator in Object(originalBody)
+      ) ? Readable.from((async function* () {
+        const chunks = typeof originalBody === 'string' || originalBody instanceof Uint8Array
+          ? [originalBody] : originalBody as AsyncIterable<Uint8Array>;
+        for await (const chunk of chunks) {
+          const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+          for (let offset = 0; offset < bytes.length; offset += 65_536)
+            yield bytes.subarray(offset, offset + 65_536);
         }
-        return typeof value === 'function' ? value.bind(target) : value;
-      },
-    }) : handler;
-    return super.dispatch({ ...options, body, headersTimeout: 0, bodyTimeout: 0 }, monitored);
+      })(), { objectMode: false, highWaterMark: 65_536 }) : originalBody;
+      // Observe bytes actually sent/received by Node's transport, not FormData
+      // construction. Bind original methods: some handlers use private fields.
+      const monitored = new Proxy(handler, {
+        get(target, key) {
+          const value = Reflect.get(target, key);
+          if (['onBodySent', 'onResponseStarted', 'onHeaders', 'onData'].includes(String(key))) {
+            return (...args: any[]) => {
+              progress();
+              return typeof value === 'function' ? value.apply(target, args) : undefined;
+            };
+          }
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      return this.dispatch({ ...options, body, headersTimeout: 0, bodyTimeout: 0 }, monitored);
+    };
+    return dispatcher;
+  }
+}
+
+const httpSessionTransport = new AsyncLocalStorage<{ transport?: RequestDeadlineAgent }>();
+
+/** Share one keep-alive connection pool across all requests within a single CLI
+ * command while keeping per-request deadlines and native proxy routing intact. */
+export async function withHttpSession<T>(work: () => Promise<T>): Promise<T> {
+  if (httpSessionTransport.getStore()) return work();
+  const holder: { transport?: RequestDeadlineAgent } = {};
+  try {
+    return await httpSessionTransport.run(holder, work);
+  } finally {
+    await holder.transport?.destroy().catch(() => undefined);
   }
 }
 
 // Private dispatcher hooks are valid only for this exact undici implementation.
 // A preserved wrapper/proxy may delegate to a different bundled undici version.
-function requestTransport(fetcher: typeof fetch, sessionTransport?: RequestDeadlineAgent) {
-  return fetcher === matchedFetch ? sessionTransport || new RequestDeadlineAgent() : undefined;
+function requestTransport(
+  fetcher: typeof fetch,
+  sessionTransport?: RequestDeadlineAgent,
+): { transport?: RequestDeadlineAgent; owned: boolean } {
+  if (fetcher !== matchedFetch) return { transport: undefined, owned: false };
+  if (sessionTransport) return { transport: sessionTransport, owned: false };
+  const session = httpSessionTransport.getStore();
+  if (session) {
+    session.transport ??= new RequestDeadlineAgent();
+    return { transport: session.transport, owned: false };
+  }
+  return { transport: new RequestDeadlineAgent(), owned: true };
 }
 
 // Foreign fetch exposes body demand, not socket callbacks. Keep the stream
@@ -400,7 +433,7 @@ export async function request<T>(
   // Enforce the host allowlist before the API key ever leaves the machine.
   assertAllowedHost(url);
 
-  const transport = requestTransport(fetcher, sessionTransport);
+  const { transport, owned } = requestTransport(fetcher, sessionTransport);
   try {
     let attempt = 0;
     while (true) {
@@ -417,13 +450,13 @@ export async function request<T>(
         timer.dispose();
         timer = requestDeadline(() => { timedOut = true; controller.abort(); }, timeoutMs);
       } : undefined;
-      if (transport) transport.progress = progress;
+      const dispatcher = transport ? (progress ? transport.withProgress(progress) : transport) : undefined;
       let uploadBody: ReturnType<typeof progressBody> | undefined;
       try {
         // redirect: 'manual' — never auto-follow. fetch forwards custom headers
         // (including XAPI-Key) across redirects, which would carry the API key to a
         // host outside the allowlist. The xapi API never legitimately redirects.
-        const fetchOptions = { ...options, redirect: 'manual', signal: controller.signal, ...(transport ? { dispatcher: transport } : {}) } as RequestInit;
+        const fetchOptions = { ...options, redirect: 'manual', signal: controller.signal, ...(dispatcher ? { dispatcher } : {}) } as RequestInit;
         if (!transport && progress && options.body != null) {
           // Encode once: these headers carry the boundary matching this exact
           // FormData stream. Never serialize it again after wrapping its body.
@@ -449,7 +482,8 @@ export async function request<T>(
         }
         if (!res.ok) {
           const retryAfterMs = isRetryableStatus(res.status) ? parseRetryAfterMs(res) : undefined;
-          if (isRetryableStatus(res.status) && attempt < retries) {
+          const retryAfterExceeded = retryAfterMs !== undefined && retryAfterMs > RETRY_AFTER_MAX_WAIT_MS;
+          if (isRetryableStatus(res.status) && attempt < retries && !retryAfterExceeded) {
             await readText().catch(() => ''); // drain body so the socket can be reused
             timer.dispose();
             await sleep(backoffDelayMs(attempt, retryAfterMs), callerSignal);
@@ -463,7 +497,10 @@ export async function request<T>(
           });
           let responseBody: unknown;
           try { responseBody = JSON.parse(text); } catch { /* Plain upstream errors stay plain. */ }
-          throw new HttpError(res.status, withPreviewHint(res.status, text.slice(0, 300)), retryAfterMs, responseBody);
+          const retryAfterHint = retryAfterExceeded
+            ? ` Server requested waiting ${Math.ceil(retryAfterMs / 1000)}s via Retry-After (exceeds ${RETRY_AFTER_MAX_WAIT_MS / 1000}s auto-wait cap); retry later.`
+            : '';
+          throw new HttpError(res.status, withPreviewHint(res.status, text.slice(0, 300)) + retryAfterHint, retryAfterMs, responseBody);
         }
         if (res.status === 204) {
           return undefined as T;
@@ -517,7 +554,7 @@ export async function request<T>(
       }
     }
   } finally {
-    if (!sessionTransport) await transport?.destroy().catch(() => undefined);
+    if (owned) await transport?.destroy().catch(() => undefined);
   }
 }
 
@@ -534,7 +571,7 @@ export function uploadRequest<T>(url: string, options: RequestInit): Promise<T> 
  * foreign fetch, Node owns its internal parser deadlines in that mode. */
 export function createArtifactControlSession() {
   const fetcher = defaultFetch();
-  const transport = requestTransport(fetcher);
+  const transport = fetcher === matchedFetch ? new RequestDeadlineAgent() : undefined;
   return {
     request: <T>(url: string, options: RequestInit, budget: number, retries: number) =>
       request<T>(url, options, budget, retries, 'total', fetcher, transport),
@@ -950,7 +987,7 @@ export async function actionStream(
   httpMethod?: string,
 ): Promise<void> {
   const fetcher = defaultFetch();
-  const transport = requestTransport(fetcher);
+  const { transport, owned } = requestTransport(fetcher);
   const controller = new AbortController();
   let timedOut = false;
   let activeTimeoutMs = EXECUTE_TIMEOUT_MS;
@@ -1016,7 +1053,7 @@ export async function actionStream(
     throw error;
   } finally {
     if (timer) clearTimeout(timer);
-    await transport?.destroy().catch(() => undefined);
+    if (owned) await transport?.destroy().catch(() => undefined);
   }
 }
 
@@ -1037,7 +1074,7 @@ export async function actionDownload(
   httpMethod?: string,
 ): Promise<ActionDownloadResult> {
   const fetcher = defaultFetch();
-  const transport = requestTransport(fetcher);
+  const { transport, owned } = requestTransport(fetcher);
   const controller = new AbortController();
   let timedOut = false;
   let activeTimeoutMs = EXECUTE_TIMEOUT_MS;
@@ -1126,7 +1163,7 @@ export async function actionDownload(
     throw error;
   } finally {
     if (timer) clearTimeout(timer);
-    await transport?.destroy().catch(() => undefined);
+    if (owned) await transport?.destroy().catch(() => undefined);
     if (!complete && file) {
       await file.close().catch(() => undefined);
       await rm(target, { force: true }).catch(() => undefined);

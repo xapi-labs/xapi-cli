@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
-import { request, actionCall, actionSearch, actionStream, apiKeyApiRequest, deleteOAuthBinding, listOAuthProviders } from '../client.ts';
+import { request, actionCall, actionSearch, actionStream, apiKeyApiRequest, backoffDelayMs, deleteOAuthBinding, listOAuthProviders, RETRY_AFTER_MAX_WAIT_MS, withHttpSession } from '../client.ts';
 
 const OK = () => new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
 
@@ -468,4 +468,137 @@ describe('withPreviewHint', () => {
     expect(withPreviewHint(400, 'bad input')).toBe('bad input');
     expect(withPreviewHint(404, msg)).toBe(msg);
   });
+});
+
+describe('Retry-After 60s auto-wait cap', () => {
+  let fetchSpy: ReturnType<typeof spyOn> | undefined;
+  afterEach(() => fetchSpy?.mockRestore());
+
+  it('honors Retry-After up to 60s without clamping to 8s while keeping normal backoff capped at 8s', () => {
+    expect(RETRY_AFTER_MAX_WAIT_MS).toBe(60_000);
+    expect(backoffDelayMs(0, 15_000)).toBe(15_000);
+    expect(backoffDelayMs(0, 60_000)).toBe(60_000);
+    expect(backoffDelayMs(0, 120_000)).toBe(60_000);
+    // Ordinary backoff without Retry-After remains capped at 8s.
+    expect(backoffDelayMs(10)).toBeLessThanOrEqual(8_000);
+  });
+
+  it('refuses to auto-retry when Retry-After exceeds 60s and reports the server wait duration', async () => {
+    let calls = 0;
+    fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async () => {
+      calls++;
+      return new Response('rate limited', { status: 429, headers: { 'retry-after': '120' } });
+    }) as any);
+    await expect(
+      request('https://api.xapi.to/test', { method: 'GET' }, 5_000, 2),
+    ).rejects.toThrow(/120s via Retry-After.*exceeds 60s auto-wait cap/);
+    expect(calls).toBe(1);
+  });
+
+  it('retries normally when Retry-After is within the 60s cap', async () => {
+    let calls = 0;
+    fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async () => {
+      calls++;
+      if (calls === 1) {
+        return new Response('rate limited', { status: 429, headers: { 'retry-after': '0.02' } });
+      }
+      return OK();
+    }) as any);
+    const res = await request<{ ok: boolean }>('https://api.xapi.to/test', { method: 'GET' }, 5_000, 2);
+    expect(res).toEqual({ ok: true });
+    expect(calls).toBe(2);
+  });
+});
+
+it('withHttpSession reuses one keep-alive connection and isolates concurrent idle progress in real Node', async () => {
+  const root = mkdtempSync(join(process.cwd(), '.session-node-test-'));
+  try {
+    const build = await Bun.build({
+      entrypoints: [join(process.cwd(), 'src/client.ts')],
+      outdir: root,
+      naming: 'request.mjs',
+      target: 'node',
+      format: 'esm',
+      packages: 'external',
+    });
+    expect(build.success).toBe(true);
+    const script = join(root, 'verify.mjs');
+    writeFileSync(script, `import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Agent } from 'undici/index.js';
+import { request, withHttpSession, RequestTimeoutError } from './request.mjs';
+
+const origDispatch = Agent.prototype.dispatch;
+const agents = new Set();
+Agent.prototype.dispatch = function(...args) { agents.add(this); return origDispatch.apply(this, args); };
+
+let connections = 0;
+let requests = 0;
+const server = createServer((req, res) => {
+  requests++;
+  req.resume();
+  if (req.url === '/ok') {
+    req.on('end', () => {
+      const body = '{"ok":true}';
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), connection: 'keep-alive' });
+      res.end(body);
+    });
+    return;
+  }
+  if (req.url === '/moving') {
+    req.on('end', () => {
+      const body = '{"moving":true}';
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), connection: 'keep-alive' });
+      res.end(body);
+    });
+    return;
+  }
+  // /stalled never responds
+});
+server.on('connection', () => { connections++; });
+await new Promise(r => server.listen(0, '127.0.0.1', r));
+const base = 'http://127.0.0.1:' + server.address().port;
+try {
+  await withHttpSession(async () => {
+    // 6 sequential requests must share one Agent and reuse keep-alive TCP sockets
+    for (let i = 0; i < 6; i++) {
+      assert.deepEqual(await request(base + '/ok', { method: 'GET' }, 2000), { ok: true });
+      await delay(5);
+    }
+    assert.equal(agents.size, 1, 'expected one shared Agent across the session');
+    assert.equal(connections, 1, 'expected 6 sequential requests to reuse 1 keep-alive TCP connection');
+    assert.equal([...agents][0].destroyed, false, 'session Agent must stay open until withHttpSession finishes');
+
+    // Concurrent idle-deadline uploads must isolate progress callbacks:
+    // the moving upload succeeds while the stalled one still hits RequestTimeoutError.
+    const movingBody = Readable.from((async function* () {
+      for (let i = 0; i < 6; i++) { yield Buffer.alloc(65536); await delay(35); }
+    })());
+    const [movingResult, stalledResult] = await Promise.allSettled([
+      request(base + '/moving', { method: 'POST', body: movingBody, duplex: 'half' }, 120, 0, 'idle'),
+      request(base + '/stalled', { method: 'POST', body: 'stuck' }, 120, 0, 'idle'),
+    ]);
+    assert.equal(movingResult.status, 'fulfilled');
+    assert.deepEqual(movingResult.value, { moving: true });
+    assert.equal(stalledResult.status, 'rejected');
+    assert.ok(stalledResult.reason instanceof RequestTimeoutError);
+    assert.equal(agents.size, 1, 'concurrent idle requests must still share the same session Agent');
+  });
+  assert.equal([...agents][0].destroyed, true, 'withHttpSession must destroy the shared Agent on exit');
+  assert.equal(requests, 8);
+  console.log('Node withHttpSession reuse + concurrent idle isolation: passed');
+} finally {
+  server.closeAllConnections();
+  await new Promise(r => server.close(r));
+}
+`);
+    const result = spawnSync('node', [script], { encoding: 'utf8', timeout: 15_000 });
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('withHttpSession reuse + concurrent idle isolation: passed');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
