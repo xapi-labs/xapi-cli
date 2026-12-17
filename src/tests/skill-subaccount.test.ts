@@ -23,7 +23,22 @@ describe('Agent subaccount guidance', () => {
       const guidance = read('skills/xapi/' + file).split('**Insufficient balance**')[1].split('\n\n')[0];
       expect(guidance).toMatch(/confirm.*issuer/i);
       expect(guidance).toMatch(/subaccount.*parent.*fund.*Agents/i);
-      expect(guidance).toMatch(/standalone.*xapi-to topup/);
+      expect(guidance).toMatch(/standalone.*#account-management/);
+      expect(guidance).toContain('XAPI_PROFILE');
+      expect(guidance).toContain('--profile');
+      expect(read('skills/xapi/' + file)).not.toMatch(/xapi-to topup (?!.*--profile )/);
+    });
+  }
+
+  for (const file of ['xapi-workers/SKILL.md', 'xapi/guides/workers.md']) {
+    it(`separates parent funding from Worker recovery in ${file}`, () => {
+      const guide = read('skills/' + file).split('## Insufficient balance')[1].split('\n## ')[0].replace(/\s+/g, ' ');
+      expect(guide).toMatch(/confirm.*issuer.*VIRTUAL.*ambiguous/);
+      expect(guide).toMatch(/subaccount.*parent.*key limit.*fund.*Console → Agents/);
+      expect(guide).toContain('Never generate a payment link for a subaccount');
+      expect(guide).toContain('Funding alone does not resume');
+      expect(guide).toMatch(/Worker ID.*--env.*XAPI_PROFILE.*--profile/);
+      expect(guide).toMatch(/retention show.*retention resume.*financial retention.*authorized recovery/);
     });
   }
 

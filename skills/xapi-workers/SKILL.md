@@ -89,6 +89,20 @@ Briefly tell the user: provisioning/deployment prepares the server-calculated pr
 This is an informational reminder, not a separate approval gate. Use existing creation/deployment authorization; do not require `retention accept`, a per-resource quote sequence or a mandatory price-version argument. Plan shows funding estimates; the server validates account funds and freezes them atomically, including when optional automatic maintenance is disabled. A user-selected `--retention-price-version` remains an optional explicit input. See [lifecycle.md](references/lifecycle.md). An older backend requiring extra policy enrollment is a version mismatch to report, not a reason to bypass managed funding.
 
 
+## Insufficient balance
+
+Check the balance under the original profile. If unsure who owns the key,
+confirm with the issuer first. `VIRTUAL` alone is ambiguous. For an Agent
+subaccount, ask the parent to check the key limit and fund it in
+**Console → Agents**. Never generate a payment link for a subaccount.
+Only eligible standalone accounts can top up directly.
+
+Funding alone does not resume a suspended Worker. Keep the same Worker ID,
+`--env` and profile (`XAPI_PROFILE` or repeat `--profile`). Inspect
+`workers retention show` first. Only run `workers retention resume` for
+confirmed financial retention when funds are sufficient and the user has
+authorized recovery. Verify the result before retrying any write.
+
 ## Load the relevant workflow
 
 - **Build/deploy/import/CI:** read [deployment.md](references/deployment.md).
