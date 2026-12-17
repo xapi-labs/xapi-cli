@@ -33,6 +33,30 @@ async function run(args: string[], env: Record<string, string> = {}, input = '',
 const add = (name: string, key: string) => run(['profile', 'add', name], {}, key);
 const reject = (args: string[], env = {}) => run(args, env, '', 1);
 
+test('both Skill payment examples keep the verified profile despite a different default', async () => {
+  const skill = readFileSync(new URL('../../skills/xapi/SKILL.md', import.meta.url), 'utf8');
+  const section = skill.split('## Account Management')[1].split('\n## ')[0];
+  const profile = section.match(/^xapi-to profile show --profile (\S+)$/m)?.[1];
+  if (!profile) throw new Error('Missing profile check before top-up');
+  expect(section).toContain(`xapi-to balance --profile ${profile}`);
+  await add('other', keys[0]);
+  await add(profile, keys[1]);
+  await run(['profile', 'default', 'other']);
+
+  const methods = [];
+  for (const [, args] of section.matchAll(/^xapi-to topup (.+)$/gm)) {
+    // The URL intentionally contains the selected key. Keep it out of test output.
+    const result = Bun.spawnSync([process.execPath, cli, 'topup', ...args.split(' ')], {
+      cwd: home, env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, XAPI_PROFILE: 'other' },
+    });
+    expect(result.exitCode).toBe(0);
+    const { searchParams } = new URL(JSON.parse(result.stdout.toString()).url);
+    expect(searchParams.get('apikey') === keys[1]).toBe(true);
+    methods.push(searchParams.get('method'));
+  }
+  expect(methods.sort()).toEqual(['stripe', 'x402']);
+});
+
 test.skipIf(process.platform === 'win32')('unreadable and read-only configs stop before registration or replacement', async () => {
   mkdirSync(root);
   const file = join(root, 'config.json');
