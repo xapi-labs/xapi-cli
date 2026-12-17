@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.7](https://github.com/xapi-labs/xapi-cli/compare/v0.3.6...v0.3.7) (2026-12-17)
+
+
+### Features
+
+* **cli:** support named API key profiles for concurrent agents ([#112](https://github.com/xapi-labs/xapi-cli/issues/112)) ([6b54df9](https://github.com/xapi-labs/xapi-cli/commit/6b54df93f23bb55ff4980b5a1b83d0ccacd4a9eb))
+
+
+### Bug Fixes
+
+* **cli:** honor Node proxy settings from --config-file for requests and transfers ([#119](https://github.com/xapi-labs/xapi-cli/issues/119)) ([9a032ba](https://github.com/xapi-labs/xapi-cli/commit/9a032ba8fefda5e17f77a12a3f6a5629539242a7))
+* **skill:** keep the selected profile for top-ups and guide Worker subaccounts through funding and recovery ([#116](https://github.com/xapi-labs/xapi-cli/issues/116)) ([447179c](https://github.com/xapi-labs/xapi-cli/commit/447179c205f62f145fd06bf94d097ef8372f6b8b))
+
 ## [0.3.6](https://github.com/xapi-labs/xapi-cli/compare/v0.3.5...v0.3.6) (2026-12-09)
 
 
