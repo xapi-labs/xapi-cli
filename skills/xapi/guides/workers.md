@@ -759,7 +759,7 @@ npx xapi-to workers schedules pause <worker-id> <schedule-id>
 npx xapi-to workers schedules resume <worker-id> <schedule-id>
 ```
 
-An immediate run exercises the same lease, retry, audit, budget, and Worker route as a cron run. Use it as the release check before enabling production schedules. A schedule is persistent metadata; it does not mean a Worker process stays alive between requests.
+Pausing a schedule by ID stops manual platform HTTP schedules persistently, but Wrangler-declared `triggers.crons` remain config-driven: the next `push`/`promote` re-enables any declared cron unless you remove it or set `env.<env>.triggers.crons = []` (CLI `schedules pause` and `plan` remind you of this). An immediate run exercises the same lease, retry, audit, budget, and Worker route as a cron run. Use it as the release check before enabling production schedules. A schedule is persistent metadata; it does not mean a Worker process stays alive between requests.
 
 ### Encrypted Secrets
 
