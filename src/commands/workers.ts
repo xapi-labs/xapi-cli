@@ -59,6 +59,7 @@ import {
 import { loadWorkerProject, WorkerProjectConfigError } from "../workers-project.ts";
 import { WorkerProjectBuildError } from "../workers-project-build.ts";
 import { planD1Migrations, publicD1MigrationPlan, applyD1Migrations, D1MigrationError } from "../workers-d1-migrations.ts";
+import { inspectD1TimeTravel, restoreD1TimeTravel } from "../workers-d1-time-travel.ts";
 import { exportWorkerData, DataExportError } from '../workers-data-export.ts';
 
 export const WORKERS_HELP = `xapi-to workers - Deploy and manage xAPI-hosted Cloudflare Workers
@@ -89,6 +90,10 @@ INSPECTION AND OPERATIONS
   d1 migrations apply --binding NAME --env preview|production [--config PATH]
     plan lists local SQL only; apply explicitly changes the selected remote D1.
     push/promote do not execute SQL. Code rollback does not undo database changes.
+  d1 time-travel info [worker-id] --env preview|production --binding NAME [--timestamp ISO|UNIX] [--config PATH]
+  d1 time-travel restore [worker-id] --env preview|production --binding NAME (--bookmark BM | --timestamp ISO|UNIX) [--yes] [--non-interactive] [--config PATH]
+    Point-in-time restore overwrites D1 in place, cancels in-flight queries, retains
+    up to 30 days of history, and does not roll back Worker code.
   list
   get <worker-id>
   inspect [worker-id] --env preview|production
@@ -682,10 +687,89 @@ async function runWorkersCommand(
   }
   switch (command) {
     case "d1": {
-      assertFlags(flags, ["env", "binding", "config"]);
       const [group, action, ...extra] = rest;
+      if (group === "time-travel") {
+        if (action === "info") {
+          assertFlags(flags, ["env", "binding", "timestamp", "config"]);
+          if (extra.length > 1) {
+            err("usage: workers d1 time-travel info [worker-id] --env preview|production --binding NAME [--timestamp ISO|UNIX] [--config PATH]");
+          }
+          if (flags.config === "true" || flags.config === "") err("--config requires a path");
+          if (flags.timestamp === "true" || flags.timestamp === "") err("--timestamp requires an ISO 8601 timestamp or Unix seconds");
+          const env = environment(flags.env) as "preview" | "production";
+          const binding = required(flags.binding, "--binding");
+          try {
+            const workerId =
+              extra[0] || loadWorkerProject(process.cwd(), flags.config).config.workerId;
+            if (!workerId) {
+              err("Project has no workerId; pass <worker-id> or link an existing Worker first");
+            }
+            output(
+              await inspectD1TimeTravel(client, options(), {
+                workerId,
+                environment: env,
+                bindingName: binding,
+                timestamp: flags.timestamp,
+              }),
+              flags.format as OutputFormat | undefined,
+            );
+          } catch (error) {
+            workerOperationError(error, "D1 Time Travel info failed");
+          }
+          return;
+        }
+        if (action === "restore") {
+          assertFlags(flags, [
+            "env",
+            "binding",
+            "bookmark",
+            "timestamp",
+            "yes",
+            "non-interactive",
+            "config",
+          ]);
+          if (extra.length > 1) {
+            err("usage: workers d1 time-travel restore [worker-id] --env preview|production --binding NAME (--bookmark BM | --timestamp ISO|UNIX) [--yes] [--non-interactive] [--config PATH]");
+          }
+          if (flags.config === "true" || flags.config === "") err("--config requires a path");
+          if (flags.bookmark === "true" || flags.bookmark === "") err("--bookmark requires a D1 bookmark");
+          if (flags.timestamp === "true" || flags.timestamp === "") err("--timestamp requires an ISO 8601 timestamp or Unix seconds");
+          if (flags.yes && flags.yes !== "true") err("--yes does not accept a value");
+          if (flags["non-interactive"] && flags["non-interactive"] !== "true") {
+            err("--non-interactive does not accept a value");
+          }
+          const env = environment(flags.env) as "preview" | "production";
+          const binding = required(flags.binding, "--binding");
+          try {
+            const workerId =
+              extra[0] || loadWorkerProject(process.cwd(), flags.config).config.workerId;
+            if (!workerId) {
+              err("Project has no workerId; pass <worker-id> or link an existing Worker first");
+            }
+            const result = await restoreD1TimeTravel(client, options(), {
+              workerId,
+              environment: env,
+              bindingName: binding,
+              bookmark: flags.bookmark,
+              timestamp: flags.timestamp,
+              yes: flags.yes === "true",
+              nonInteractive: flags["non-interactive"] === "true",
+              onWarning: (message) => console.error(message),
+            });
+            if (result.undoCommand) {
+              console.error(`Undo restore with: ${result.undoCommand}`);
+            }
+            output(result, flags.format as OutputFormat | undefined);
+          } catch (error) {
+            workerOperationError(error, "D1 Time Travel restore failed");
+          }
+          return;
+        }
+        err("usage: workers d1 time-travel <info|restore> [worker-id] --env preview|production --binding NAME ...");
+      }
+      assertFlags(flags, ["env", "binding", "config"]);
       if (group !== "migrations" || !["plan", "apply"].includes(action) || extra.length)
-        err("usage: workers d1 migrations plan|apply --binding NAME --env preview|production [--config PATH]");
+        err("usage: workers d1 <migrations|time-travel|export> ...");
       if (flags.config === "true" || flags.config === "") err("--config requires a path");
       const env = environment(flags.env) as "preview" | "production";
       const binding = required(flags.binding, "--binding");

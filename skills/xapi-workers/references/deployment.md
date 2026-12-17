@@ -496,9 +496,15 @@ not recreate the database or clear its contents. Migration success alone does
 not establish a successful deployment.
 
 Production uses its own binding and ledger: apply with `--env production`
-when intended, separately from `workers promote --to production`. Code
-rollback never rolls back SQL; plan schema changes to remain compatible with
-the code versions that may run before, during, and after a release.
+when intended, separately from `workers promote --to production`. When pending
+SQL files exist, `d1 migrations apply` automatically captures a pre-migration
+Time Travel bookmark before the first pending file and includes a ready-to-run
+`restoreCommand` in both success and failure receipts (no bookmark request is
+made when all files are already applied, and older backends degrade cleanly).
+Code rollback never rolls back SQL; plan schema changes to remain compatible with
+the code versions that may run before, during, and after a release. See
+[D1 Time Travel](resources.md#d1-time-travel-point-in-time-restore) for restore
+limitations and undo steps.
 
 ### Native configuration and application deployment prerequisites
 
