@@ -19,6 +19,7 @@ describe('register command', () => {
   let outputSpy: ReturnType<typeof spyOn>;
   let errSpy: ReturnType<typeof spyOn>;
   let saveConfigSpy: ReturnType<typeof spyOn>;
+  let targetSpy: ReturnType<typeof spyOn>;
   let getConfigSpy: ReturnType<typeof spyOn>;
   let fetchSpy: ReturnType<typeof spyOn>;
   let sourceSpy: ReturnType<typeof spyOn>;
@@ -27,6 +28,7 @@ describe('register command', () => {
     outputSpy = spyOn(format, 'output').mockImplementation(() => {});
     errSpy = spyOn(format, 'err').mockImplementation((() => { throw new Error('err called'); }) as any);
     saveConfigSpy = spyOn(config, 'saveConfig').mockImplementation(() => {});
+    targetSpy = spyOn(config, 'configWriteTarget').mockReturnValue({ file: 'config.json', version: undefined });
     getConfigSpy = spyOn(config, 'getConfig').mockReturnValue({ actionHost: 'action.xapi.to', apiKey: undefined });
     sourceSpy = spyOn(config, 'getApiKeySource').mockReturnValue('none');
     fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(
@@ -38,6 +40,7 @@ describe('register command', () => {
     outputSpy.mockRestore();
     errSpy.mockRestore();
     saveConfigSpy.mockRestore();
+    targetSpy.mockRestore();
     getConfigSpy.mockRestore();
     fetchSpy.mockRestore();
     sourceSpy.mockRestore();
@@ -50,7 +53,7 @@ describe('register command', () => {
     expect(url).toContain('/api/auth/register');
     expect(opts.method).toBe('POST');
     expect(opts.body).toBe('{}');
-    expect(saveConfigSpy).toHaveBeenCalledWith({ apiKey: 'sk-newkey123' });
+    expect(saveConfigSpy).toHaveBeenCalledWith({ apiKey: 'sk-newkey123' }, expect.objectContaining({ apiKey: undefined }));
   });
 
   it('outputs apiKey, user, referralCode, bind URLs, and note', async () => {
@@ -142,7 +145,7 @@ describe('register command', () => {
     await register([], { force: 'true' });
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(saveConfigSpy).toHaveBeenCalledWith({ apiKey: 'sk-newkey123' });
+    expect(saveConfigSpy).toHaveBeenCalledWith({ apiKey: 'sk-newkey123' }, expect.objectContaining({ apiKey: 'sk-existing' }));
     expect(outputSpy).toHaveBeenCalledWith(
       expect.objectContaining({ note: 'apiKey replaced in ~/.xapi/config.json' }),
       undefined,

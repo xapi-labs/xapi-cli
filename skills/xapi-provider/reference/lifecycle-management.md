@@ -3,6 +3,13 @@
 The provider CLI manages a service through scoped `XAPI-KEY` routes internally.
 Use the commands here instead of constructing management requests yourself.
 
+If a write has an uncertain outcome, keep the same profile when checking it.
+For example, after importing with `--profile publishing`, run
+`xapi-to provider list --profile publishing`. After a revision update or submission,
+use `xapi-to provider review <service-id> --revision <revision-id> --profile publishing`.
+Check the intended service and revision before retrying. Never repeat a write
+just because another account shows no matching record.
+
 ## Service and revision states
 
 Creating a service with a non-empty `endpoints` list starts its v1 revision in
@@ -66,8 +73,15 @@ key permission no longer controls preview access.
 
 The parent and its Agents share the creator quota, with per-minute and
 daily limits. On 429, wait for the applicable reset. A preview costs zero
-on xAPI. The upstream provider may still charge. Check `X-XAPI-Billing: preview`
-(legacy `sandbox`) and `isPreviewCall: true` (legacy `isSandboxCall`) in usage.
+on xAPI. The upstream provider may still charge.
+
+For each ID in `billing.request_ids` from the JSON call result, use the
+calling key with `npx xapi-to usage wait <request-id>`. Read `actualCostUsd`
+for the final platform charge. Zero cost does not prove a preview. Action
+aggregates billing and the CLI receipt has no preview flag. Check the
+calling key's logs in the console for the preview label. On a direct Gateway
+response, check both `X-XAPI-Billing: preview` (legacy `sandbox`) and a zero
+`X-XAPI-Cost`.
 
 For an Agent with a live service, `--preview` includes preview results but
 does not pin a working revision. The ordinary service host can still charge
@@ -352,6 +366,12 @@ npx xapi-to provider rollback \
   <service-id> <major> --revision <published-revision-id> \
   --reason "Restore known-good behavior"
 ```
+
+After a 409, verify the same service and profile. Choose the intended live
+major before changing the default. Keep the original `--profile` on both
+`default-major` and `deprecate`, or keep the same process-level `XAPI_PROFILE`.
+For example, after a one-command override with `--profile publishing`, use
+`xapi-to provider default-major <service-id> <major> --profile publishing`.
 
 Changing the default major and taking a major out of or back into routing are
 separate operations:

@@ -5,14 +5,15 @@ description: Register and operate xAPI provider services through the xapi-to CLI
 
 # xAPI Provider CLI
 
-Use `npx xapi-to` for every xAPI management action. Do not call xAPI management
-HTTP endpoints directly. Put service contracts and upstream credentials in JSON
-files and pass them with `--file`; this avoids secrets and large payloads in shell
-history.
+Use the xAPI CLI for every management action. For profiles, use the same
+verified executable in place of `npx xapi-to` throughout the examples.
+Do not call xAPI management HTTP endpoints directly. Pass service contracts
+and upstream credentials in JSON files with `--file` to keep secrets and
+large payloads out of shell history.
 
 ## Start here
 
-Check the installed CLI before building a payload:
+Check the installed CLI before building a payload.
 
 ```bash
 npx xapi-to provider --help
@@ -20,10 +21,37 @@ npx xapi-to skill --help
 ```
 
 Create a Developer key in the xAPI Console and select the self-owned services
-it can manage. Use `npx xapi-to provider list --format table` to check its visible
-services. The CLI checks `XAPI_KEY`, `XAPI_API_KEY`, then the saved config. Never
-search the filesystem for a credential or reuse a key found in a fixture. If no
-key is configured, ask the user to configure one without echoing it:
+it can manage. Check visible services with `npx xapi-to provider list --format table`
+using the intended profile. Never switch profiles to retry a denied request.
+
+### Local key profiles
+
+Check `xapi-to profile --help` and use the same executable throughout. Older versions can ignore profile selectors. Set `XAPI_PROFILE=publishing` per agent or override it for one command with `--profile publishing`. Unset `XAPI_KEY` and `XAPI_API_KEY` first. Either conflicts with both selectors. Never change the shared default to switch concurrent agents.
+
+- `xapi-to profile add publishing` saves an existing key locally without changing the default. Use the hidden prompt or pipe one key on stdin. Never put a key in arguments or chat.
+- `xapi-to profile list` shows names, fingerprints and the saved default. `xapi-to profile show` shows the effective selection. With a one-command override, check `xapi-to profile show --profile publishing`. Before acting, verify the name, source and expected fingerprint. Stop on error or mismatch.
+- `xapi-to profile add publishing --replace` updates an existing profile and clears its cached session. Verify the new fingerprint before resuming.
+- `xapi-to profile default` reads the shared default. `xapi-to profile default publishing` sets it. `xapi-to profile default --clear` clears only that setting. Explicit selections and environment variables still apply.
+- `xapi-to profile remove publishing` deletes the local key and cache without revoking the remote key. Change or clear the saved default first if it names this profile.
+
+Use the exact `--profile` spelling for each command in a multi-step workflow.
+If a selector is rejected, correct the spelling and verify the selection
+again before publishing. Never retry by dropping the selector.
+If a write has an uncertain outcome, keep the same profile when checking it.
+For example, after importing with `--profile publishing`, run
+`xapi-to provider list --profile publishing`. After a revision update or submission,
+use `xapi-to provider review <service-id> --revision <revision-id> --profile publishing`.
+Check the intended service and revision before retrying. Never repeat a write
+just because another account shows no matching record.
+
+On a 401, run the suggested `config show` command with the original profile
+and verify its fingerprint before considering rotation.
+
+### Single-key setup
+
+Never search the filesystem for a credential or reuse a key found in a fixture.
+If no key or profile is configured, ask the user to configure one without
+echoing it. Use this file-based setup only when no profile is selected.
 
 ```bash
 read -rsp 'xAPI key: ' XAPI_KEY_INPUT
@@ -31,6 +59,10 @@ printf '\n'
 printf '%s\n' "$XAPI_KEY_INPUT" | npx xapi-to config set apiKey=-
 unset XAPI_KEY_INPUT
 ```
+
+If the configuration changed, is busy or is read-only, stop and verify
+`xapi-to config show` before retrying. Different homes can share the same
+configuration file. Keep managed links and active locks intact.
 
 Treat upstream values in `privateHeaders` the same way: receive them from the
 user, store them only in the requested contract file, and never print them in a
@@ -216,7 +248,13 @@ Page with both `nextBefore` and `nextBeforeId` from the previous response,
 unchanged: a review and its outcome can share one timestamp. Actors are reported
 only as `provider`, `platform` or `system`.
 
-Inspect the target before changing live routing:
+After a 409, verify the same service and profile. Choose the intended live
+major before changing the default. Keep the original `--profile` on both
+`default-major` and `deprecate`, or keep the same process-level `XAPI_PROFILE`.
+For example, after a one-command override with `--profile publishing`, use
+`xapi-to provider default-major <service-id> <major> --profile publishing`.
+
+Inspect the target before changing live routing.
 
 ```bash
 npx xapi-to provider rollback \
@@ -281,8 +319,10 @@ service it creates to its own selection.
 
 A missing permission returns `403` with `code: API_KEY_SCOPE_MISSING`,
 `requiredPermission`, and `grantedBy` (the console permission groups that
-include it). Report `requiredPermission` to the user. Only the owner, logged in
-to the xAPI console with a full account login, can change a key's permissions,
-service selection, IP allowlist, or limit; a session obtained by logging in
-with an API Key cannot. The console's Developer template covers the operations
-above except rollback and deletion.
+include it). Report `requiredPermission` to the user. For an Agent subaccount,
+the parent uses a full account login and opens **Agents → Keys** for that
+Agent to change permissions, service selection, IP allowlist or spending
+limit. For a standalone account, the owner manages its keys in the console.
+Both require a full account login. An API key session cannot make these
+changes. Parent preview access does not grant publishing rights. The console's
+Developer template covers the operations above except rollback and deletion.

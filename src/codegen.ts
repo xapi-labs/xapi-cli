@@ -5,7 +5,7 @@
  * that calls the xapi action execute endpoint.
  */
 
-import { scheme } from './config.ts';
+import { scheme, selectedProfileFingerprint } from './config.ts';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -137,27 +137,53 @@ function shellEscape(s: string): string {
   return s.replace(/'/g, "'\\''");
 }
 
+// A standalone snippet cannot resolve the CLI's local profile. Pin only the
+// public fingerprint from this invocation, never its key or local name.
+const runtimeHint = 'Set XAPI_KEY privately at runtime. Standalone code cannot load CLI profiles.';
+const missingKey = 'Set XAPI_KEY and unset XAPI_PROFILE before running this example.';
+const mismatch = 'XAPI_KEY does not match the selected profile. Verify the key or regenerate after rotation.';
+
 function genCurl(params: CodegenParams): string {
   const url = baseUrl(params.actionHost);
   const body = jsonBody(params);
+  const expected = selectedProfileFingerprint()?.slice('sha256:'.length);
   return [
-    '# Set XAPI_KEY env var or replace with your key',
-    `curl -X POST '${shellEscape(url)}' \\`,
+    `# ${runtimeHint}`,
+    '(',
+    `[ -n "\${XAPI_KEY:-}" ] && [ -z "\${XAPI_PROFILE+x}" ] || { echo '${missingKey}' >&2; exit 1; }`,
+    ...(expected ? [
+      'if command -v sha256sum >/dev/null 2>&1; then',
+      '  digest=$(printf %s "$XAPI_KEY" | sha256sum) || exit 1',
+      'else',
+      '  digest=$(printf %s "$XAPI_KEY" | shasum -a 256) || exit 1',
+      'fi',
+      `case "$digest" in ${expected}*) ;; *) echo '${mismatch}' >&2; exit 1 ;; esac`,
+    ] : []),
+    `printf 'XAPI-Key: %s\\n' "$XAPI_KEY" | curl -X POST '${shellEscape(url)}' \\`,
     `  -H 'Content-Type: application/json' \\`,
-    `  -H "XAPI-Key: \${XAPI_KEY}" \\`,
+    '  -H @- \\',
     `  -d '${shellEscape(body)}'`,
+    ')',
   ].join('\n');
 }
 
 function genPython(lib: 'requests' | 'httpx', params: CodegenParams): string {
   const url = baseUrl(params.actionHost);
   const payload = payloadOf(params);
+  const expected = selectedProfileFingerprint();
   return [
     `# pip install ${lib}`,
-    '# Set XAPI_KEY env var or replace with your key',
+    `# ${runtimeHint}`,
     'import os',
+    ...(expected ? ['import hashlib'] : []),
     `import ${lib}`,
     '',
+    'if not os.environ.get("XAPI_KEY") or "XAPI_PROFILE" in os.environ:',
+    `    raise SystemExit("${missingKey}")`,
+    ...(expected ? [
+      `if "sha256:" + hashlib.sha256(os.environ["XAPI_KEY"].encode()).hexdigest()[:12] != "${expected}":`,
+      `    raise SystemExit("${mismatch}")`,
+    ] : []),
     `resp = ${lib}.post(`,
     `    "${url}",`,
     `    headers={`,
@@ -170,11 +196,23 @@ function genPython(lib: 'requests' | 'httpx', params: CodegenParams): string {
   ].join('\n');
 }
 
+function javascriptKeyCheck(): string[] {
+  const expected = selectedProfileFingerprint();
+  return [
+    `// ${runtimeHint}`,
+    ...(expected ? ['import { createHash } from "node:crypto";'] : []),
+    `if (!process.env.XAPI_KEY || process.env.XAPI_PROFILE !== undefined) throw new Error("${missingKey}");`,
+    ...(expected ? [
+      `if ("sha256:" + createHash("sha256").update(process.env.XAPI_KEY).digest("hex").slice(0, 12) !== "${expected}") throw new Error("${mismatch}");`,
+    ] : []),
+  ];
+}
+
 function genJavaScriptFetch(params: CodegenParams): string {
   const url = baseUrl(params.actionHost);
   const body = jsonBody(params);
   return [
-    '// Set XAPI_KEY env var or replace with your key',
+    ...javascriptKeyCheck(),
     `const resp = await fetch("${url}", {`,
     `  method: "POST",`,
     `  headers: {`,
@@ -192,8 +230,8 @@ function genJavaScriptAxios(params: CodegenParams): string {
   const body = jsonBody(params);
   return [
     '// npm install axios',
-    '// Set XAPI_KEY env var or replace with your key',
     'import axios from "axios";',
+    ...javascriptKeyCheck(),
     '',
     `const resp = await axios.post(`,
     `  "${url}",`,
@@ -213,7 +251,7 @@ function genTypescriptFetch(params: CodegenParams): string {
   const url = baseUrl(params.actionHost);
   const body = jsonBody(params);
   return [
-    '// Set XAPI_KEY env var or replace with your key',
+    ...javascriptKeyCheck(),
     `const resp: Response = await fetch("${url}", {`,
     `  method: "POST",`,
     `  headers: {`,
@@ -230,12 +268,14 @@ function genTypescriptFetch(params: CodegenParams): string {
 function genGo(params: CodegenParams): string {
   const url = baseUrl(params.actionHost);
   const body = jsonBody(params);
+  const expected = selectedProfileFingerprint();
   const escaped = body.replace(/`/g, '` + "`" + `');
   return [
-    '// Set XAPI_KEY env var or replace with your key',
+    `// ${runtimeHint}`,
     'package main',
     '',
     'import (',
+    ...(expected ? ['\t"crypto/sha256"'] : []),
     '\t"fmt"',
     '\t"io"',
     '\t"net/http"',
@@ -244,13 +284,18 @@ function genGo(params: CodegenParams): string {
     ')',
     '',
     'func main() {',
+    '\tkey := os.Getenv("XAPI_KEY")',
+    `\tif _, set := os.LookupEnv("XAPI_PROFILE"); set || key == "" { panic("${missingKey}") }`,
+    ...(expected ? [
+      `\tif "sha256:" + fmt.Sprintf("%x", sha256.Sum256([]byte(key)))[:12] != "${expected}" { panic("${mismatch}") }`,
+    ] : []),
     `\tbody := \`${escaped}\``,
     `\treq, err := http.NewRequest("POST", "${url}", strings.NewReader(body))`,
     '\tif err != nil {',
     '\t\tpanic(err)',
     '\t}',
     '\treq.Header.Set("Content-Type", "application/json")',
-    '\treq.Header.Set("XAPI-Key", os.Getenv("XAPI_KEY"))',
+    '\treq.Header.Set("XAPI-Key", key)',
     '',
     '\tresp, err := http.DefaultClient.Do(req)',
     '\tif err != nil {',

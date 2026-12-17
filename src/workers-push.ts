@@ -1,13 +1,7 @@
+import { workerCli, workerProfileArgs } from "./workers-follow-up.ts";
 import { NativeDeploymentError, applyNativeDeploymentPhase, type NativeDeploymentClient } from './workers-native-deployment.ts';
-import { createHash, randomUUID } from "node:crypto";
-import {
-  existsSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { HttpError, isRetryableRequestError } from "./client.ts";
 import {
@@ -20,6 +14,9 @@ import {
   type LoadedWorkerProject,
   WorkerProjectConfigError,
   loadWorkerProject,
+  readWorkerProject,
+  replaceWorkerConfig,
+  withWorkerConfigLock,
   workerEnvironmentContainers,
   workerProjectConfigSchema,
 } from "./workers-project.ts";
@@ -277,55 +274,27 @@ function validateWorkerId(value: unknown): string {
 
 function persistWorkerId(
   project: LoadedWorkerProject,
-  expectedConfigSha256: string,
+  original: string,
   workerId: string,
 ): void {
-  const current = readFileSync(project.configPath, "utf8");
-  if (sha256(current) !== expectedConfigSha256) {
-    throw new WorkerPushError(
-      "Worker was created, but xapi.worker.json changed concurrently and was not overwritten",
-      {
-        workerId,
-        configPath: project.configPath,
-        repair: `Set top-level workerId to ${workerId}, then rerun workers plan`,
-      },
-    );
-  }
-  let raw: unknown;
   try {
-    raw = JSON.parse(current);
-  } catch {
-    throw new WorkerPushError(
-      "Worker was created, but xapi.worker.json is no longer valid JSON",
-      { workerId, configPath: project.configPath },
-    );
-  }
-  const candidate = workerProjectConfigSchema.safeParse({
-    ...(raw as UnknownRecord),
-    workerId,
-  });
-  if (!candidate.success) {
-    throw new WorkerPushError(
-      "Worker was created, but the updated project configuration did not validate",
-      { workerId, configPath: project.configPath },
-    );
-  }
-  const temporary = `${project.configPath}.tmp-${process.pid}-${randomUUID()}`;
-  try {
-    writeFileSync(temporary, `${JSON.stringify(candidate.data, null, 2)}\n`, {
-      encoding: "utf8",
-      flag: "wx",
-      mode: statSync(project.configPath).mode & 0o777,
+    withWorkerConfigLock(project.configPath, original, () => {
+      const candidate = workerProjectConfigSchema.parse({ ...JSON.parse(original), workerId });
+      replaceWorkerConfig(project.configPath, JSON.stringify(candidate, null, 2) + "\n");
     });
-    renameSync(temporary, project.configPath);
-  } finally {
-    if (existsSync(temporary)) unlinkSync(temporary);
+  } catch (error) {
+    const reason = error instanceof WorkerProjectConfigError ? error.message : "Could not save the project link.";
+    throw new WorkerPushError(`Worker was created, but linking failed. ${reason}`, {
+      workerId,
+      configPath: project.configPath,
+      repair: `Verify with ${workerCli("get")} ${workerId} and review the current project link before editing workerId. Do not create another Worker.`,
+    }, { cause: error });
   }
 }
 
 async function ensureWorker(
   project: LoadedWorkerProject,
-  initialConfigSha256: string,
+  initialConfig: string,
   api: Pick<PushClient, "getWorker" | "createWorker" | "listWorkers">,
   options: WorkersClientOptions,
   priorWorkerIds?: ReadonlySet<string> | null,
@@ -344,6 +313,9 @@ async function ensureWorker(
     return { worker, id, created: false };
   }
   const desired = project.config;
+  // Avoid a create when an edit is already visible. Release the lock for HTTP
+  // and recheck the same snapshot at commit in case another writer won.
+  withWorkerConfigLock(project.configPath, initialConfig);
   let created: UnknownRecord | undefined;
   try {
     created = record(
@@ -378,7 +350,7 @@ async function ensureWorker(
     created = matches[0];
   }
   const id = validateWorkerId(created.id);
-  persistWorkerId(project, initialConfigSha256, id);
+  persistWorkerId(project, initialConfig, id);
   return { worker: created, id, created: true };
 }
 
@@ -389,8 +361,7 @@ export async function createLinkedWorkerProject(options: {
   clientOptions: WorkersClientOptions;
   client?: Pick<PushClient, "getWorker" | "createWorker" | "listWorkers">;
 }): Promise<UnknownRecord> {
-  const project = loadWorkerProject(options.cwd, options.configPath);
-  const configHash = sha256(readFileSync(project.configPath, "utf8"));
+  const { project, content } = readWorkerProject(options.cwd, options.configPath);
   const api = options.client || workersClient;
   let priorWorkerIds: Set<string> | null = null;
   if (!project.config.workerId) {
@@ -402,14 +373,14 @@ export async function createLinkedWorkerProject(options: {
       // baseline, an uncertain result must not adopt another existing Worker.
     }
   }
-  const result = await ensureWorker(project, configHash, api, options.clientOptions, priorWorkerIds);
+  const result = await ensureWorker(project, content, api, options.clientOptions, priorWorkerIds);
   return {
     ...result.worker,
     project: { configPath: project.configPath, linked: true, created: result.created },
     next: [
       "If an environment requires Secrets, set values for that environment explicitly.",
-      `Preview: xapi workers secrets apply ${result.id} --env preview --env-file .env.preview`,
-      `Production: xapi workers secrets apply ${result.id} --env production --env-file .env.production`,
+      `Preview: ${workerCli("secrets apply")} ${result.id} --env preview --env-file .env.preview`,
+      `Production: ${workerCli("secrets apply")} ${result.id} --env production --env-file .env.production`,
       "These file names are examples; select the file containing values for the target environment.",
       "Then plan/push preview or promote to production.",
     ].join("\n"),
@@ -779,7 +750,7 @@ async function waitForActiveDeployment(
         {
           workerId,
           deploymentId: text(current.id),
-          recovery: `xapi workers get ${workerId}`,
+          recovery: `${workerCli("get")} ${workerId}`,
         },
       );
     }
@@ -1044,8 +1015,8 @@ export async function checkWorkerHealth(
       deploymentStatus: "ACTIVE",
       healthReady: false,
       recovery: lastErrorCode === POSTPAID_STATE_UNAVAILABLE
-        ? `Recheck healthUrl with a read-only GET and inspect with xapi workers inspect ${text(worker.id) || "<worker-id>"} --env ${environmentName}; do not republish to retry health`
-        : `xapi workers logs ${text(worker.id) || "<worker-id>"} --env ${environmentName}`,
+        ? `Recheck healthUrl with a read-only GET and inspect with ${workerCli("inspect")} ${text(worker.id) || "<worker-id>"} --env ${environmentName}; do not republish to retry health`
+        : `${workerCli("logs")} ${text(worker.id) || "<worker-id>"} --env ${environmentName}`,
     },
   );
 }
@@ -1099,9 +1070,9 @@ export async function pushWorkerProject(
     }
     throw error;
   }
-  const project = loadWorkerProject(options.cwd, options.configPath);
-  const initialConfig = prepared.configContent;
-  const initialConfigSha256 = sha256(initialConfig);
+  const { project, content: initialConfig } = readWorkerProject(options.cwd, options.configPath);
+  if (initialConfig !== prepared.configContent)
+    throw new WorkerPushError("Deployment configuration changed after plan; run push again to review the new plan", { remoteChangesApplied: false });
   const compatibility = readWranglerDeploymentSettings(project, "preview");
   const initialPlan = prepared.plan;
   const bundle = prepared.bundle;
@@ -1127,9 +1098,9 @@ export async function pushWorkerProject(
         details: initialPlan.actions.filter(action => action.operation === "BLOCKED" || action.operation === "MANUAL").map(action => ({ kind: action.kind, key: action.key, message: action.message })),
         ...(firstSetup ? {
           missingSecrets: missing,
-          setup: { command: "xapi", args: ["workers", "create", "--config", project.configPath] },
+          setup: { command: "xapi", args: ["workers", "create", "--config", project.configPath, ...workerProfileArgs()] },
           next: "Run setup.command with setup.args to create and save workerId without provisioning resources, set the required Secrets with secrets apply/set, then rerun the original push command",
-        } : { next: "Resolve BLOCKED and MANUAL resource items, then rerun xapi workers plan --env preview" }),
+        } : { next: `Resolve BLOCKED and MANUAL resource items, then rerun ${workerCli("plan")} --env preview` }),
       },
     );
   }
@@ -1142,13 +1113,13 @@ export async function pushWorkerProject(
   }
 
   let workerState: { worker: UnknownRecord; id: string; created: boolean };
-  if (sha256(readFileSync(project.configPath, "utf8")) !== initialConfigSha256 ||
+  if (readFileSync(project.configPath, "utf8") !== initialConfig ||
       JSON.stringify(readWranglerDeploymentSettings(project, "preview")) !== JSON.stringify(compatibility))
     throw new WorkerPushError("Deployment configuration changed after plan; run push again to review the new plan", { remoteChangesApplied: false });
   try {
     workerState = await ensureWorker(
       project,
-      initialConfigSha256,
+      initialConfig,
       api,
       options.clientOptions,
     );
@@ -1163,7 +1134,7 @@ export async function pushWorkerProject(
     );
   }
   const linkedProject = loadWorkerProject(project.rootDir, project.configPath);
-  if (JSON.stringify({ ...linkedProject.config, workerId: project.config.workerId }) !== JSON.stringify(project.config))
+  if (linkedProject.config.workerId !== workerState.id || JSON.stringify({ ...linkedProject.config, workerId: project.config.workerId }) !== JSON.stringify(project.config))
     throw new WorkerPushError("Deployment configuration changed during Worker setup; rerun plan", { workerId: workerState.id });
   if (initialPlan.remote.activeDeploymentId !== undefined &&
       initialPlan.remote.activeDeploymentId !== (text(environmentOf(workerState.worker, "preview").activeDeploymentId) || null))
@@ -1199,11 +1170,11 @@ export async function pushWorkerProject(
         {
           workerId: workerState.id,
           missingSecrets: missing,
-          batchCommand: `xapi workers secrets apply ${workerState.id} --env preview --env-file .env.worker`,
+          batchCommand: `${workerCli("secrets apply")} ${workerState.id} --env preview --env-file .env.worker`,
           next: "Set the missing Secret values, then rerun the original push command; workerId is already saved in the project config",
           commands: missing.map(
             (name) =>
-              `xapi workers secrets set ${workerState.id} ${name} --env preview --from-env ${name}`,
+              `${workerCli("secrets set")} ${workerState.id} ${name} --env preview --from-env ${name}`,
           ),
         },
       );
@@ -1302,9 +1273,9 @@ export async function pushWorkerProject(
       healthReady: true,
       inspection,
       commands: {
-        inspect: `xapi workers inspect ${workerState.id} --env preview`,
-        logs: `xapi workers logs ${workerState.id} --env preview`,
-        promote: "xapi workers promote --to production",
+        inspect: `${workerCli("inspect")} ${workerState.id} --env preview`,
+        logs: `${workerCli("logs")} ${workerState.id} --env preview`,
+        promote: `${workerCli("promote")} --to production`,
       },
     };
   } catch (error) {
@@ -1326,7 +1297,7 @@ export async function pushWorkerProject(
         releasedDeploymentId,
         nativeReceipts: [...nativeReceipts, ...(error instanceof NativeDeploymentError ? error.completed : [])],
         ...(error instanceof NativeDeploymentError ? { failedPhase: error.phase } : {}),
-        recovery: `xapi workers plan --env preview`,
+        recovery: `${workerCli("plan")} --env preview`,
       },
       { cause: error },
     );

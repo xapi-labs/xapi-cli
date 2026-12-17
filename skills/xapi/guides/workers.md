@@ -1,5 +1,25 @@
 # xAPI Hosted Workers
 
+Standalone Action examples from `get --code` or `call --code` need a private
+`XAPI_KEY` in a separate process with `XAPI_PROFILE` unset. Keep deployment
+credentials out of Worker source and public variables. A profile-bound example
+checks the key fingerprint before sending a request. Regenerate it after rotation.
+
+Agents sharing a directory also share `xapi.worker.json`. Coordinate edits
+or use separate project copies for different Worker links. On a busy or
+changed configuration, inspect the current file before retrying. If the
+server already created a Worker, verify its returned ID under the original
+profile and reconcile the local link. Do not create another Worker.
+
+Use separate project copies for parallel builds. A busy `workers plan`
+(including `--local`) or `workers push` stops before remote changes. Wait
+for the other build, then recheck the plan under the same profile.
+Use the same profile-aware CLI version across agents. A single temporary
+lock coordinates builds of the same project across profiles.
+A read-only root works with writable outputs and temporary storage.
+External builds bypass this lock. After a crash, confirm all builds have
+stopped before removing a reported stale lock.
+
 Container deployment settings accept custom `instanceType` objects such as
 `{"vcpu":1,"memory_mib":3072,"disk_mb":5500}`, including Wrangler import,
 environment-specific deployment and rollback. MiB memory and decimal MB disk
@@ -29,7 +49,18 @@ Use this guide when the user wants to deploy an API, Webhook, Chat endpoint, sch
 
 ## Authentication and test routing
 
-Keys need `workers:read` for reads and `workers:write` for mutations. The CLI reads `XAPI_KEY`, then `XAPI_API_KEY`, then `~/.xapi/config.json`.
+Keys need `workers:read` for reads and `workers:write` for mutations. Unset both key variables before using `--profile <name>` or `XAPI_PROFILE`. Check `profile show` with the same executable and selector. Worker builds receive no inherited key or profile. Nested CLI calls must select an account explicitly.
+
+Keep the profile flag in generated Worker commands. For example, after
+`xapi workers init my-app --template agent --profile deploy`, run
+`xapi workers create --profile deploy --config xapi.worker.json` from the
+project directory using the same verified CLI. Check the profile again
+before applying changes. A local plan does not check remote access.
+If using the generated template, set `DEPLOY_PROFILE=deploy` in the same
+shell for this example. The variable is a template placeholder, not a CLI
+setting. Keep `--profile "$DEPLOY_PROFILE"` on each deployment command.
+Local resource declarations (add, update and remove) do not require a key.
+Pull and destroy still need the intended account.
 
 The account owner can additionally restrict each key to all account Workers,
 only Workers created by that key, or own plus selected Workers. Configure this
@@ -450,9 +481,11 @@ It does **not** restore or migrate KV, D1, R2, Durable Objects, Queues, Workflow
 schedule state, or Secret values. Inspect application data compatibility before
 confirming production rollback.
 
-For CI, provide a least-privilege Key scoped to the selected Worker and keep
-both host and key explicit. Non-interactive mode removes prompts but does not
-bypass `BLOCKED` plan items or production preflights:
+For CI, provide a least-privilege key scoped to the selected Worker and keep
+both host and key explicit. This example uses a direct key and requires
+`XAPI_PROFILE` to be unset. If the runner uses a [local profile](agents.md),
+keep that selector and omit the `XAPI_KEY` export. Non-interactive mode
+still enforces `BLOCKED` plan items and production preflights.
 
 ```bash
 export XAPI_API_HOST=api.test.xapi.to

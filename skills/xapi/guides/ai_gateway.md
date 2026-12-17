@@ -60,12 +60,10 @@ x-api-key: <XAPI_KEY>
 
 Use the header expected by the client library: Anthropic clients normally use `x-api-key`; OpenAI clients normally use `Authorization: Bearer`.
 
-If no key is configured, register or set one with the CLI before proceeding:
-
-```bash
-npx xapi-to register
-npx xapi-to config set apiKey=<your-key>
-```
+For CLI calls, use a [local profile](agents.md) or save an existing key
+with `xapi-to config set apiKey=-` via stdin when no profile is selected.
+Direct Gateway clients need their own credential configuration. Selecting
+a CLI profile does not set their request headers.
 
 ## Claude Code and Anthropic setup
 

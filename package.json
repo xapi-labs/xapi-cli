@@ -21,6 +21,8 @@
     "scripts/sandbox-playground-e2e.mjs",
     "src/client.ts",
     "src/config.ts",
+    "src/profiles.ts",
+    "src/format.ts",
     "src/openai-sandbox-client.ts",
     "src/sandbox-client.ts",
     "src/request-deadline.ts",

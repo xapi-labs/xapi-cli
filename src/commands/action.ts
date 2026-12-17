@@ -4,7 +4,7 @@
  * Use --source capability|api to filter by source type.
  */
 
-import { getConfig, requireApiKey } from '../config.ts';
+import { getConfig, requireApiKey, XAPI_ACTION_HOST } from '../config.ts';
 import * as client from '../client.ts';
 import { output, err, errAfterFlush, getFormat } from '../format.ts';
 import { generateCode, buildDefaultInput, resolveTarget } from '../codegen.ts';
@@ -17,6 +17,7 @@ type SearchSort = (typeof VALID_SEARCH_SORTS)[number];
 // ── Subcommand help texts ────────────────────────────────────────────────────
 
 const PREVIEW_FLAG = `  --preview                 Include your own or your direct Agents' PREVIEW services
+                            Enable with true, 1 or yes. Disable with false, 0 or no.
                             Use the parent's key for its Agents. They share the creator quota.
                             No sibling or reverse access. Upstream charges may apply.
                             This flag does not pin a revision. Live calls can still cost money.`;
@@ -104,6 +105,10 @@ EXAMPLES
   xapi-to get-batch twitter.tweet_detail crypto.token.price
 `;
 
+const CODE_CREDENTIALS = `Standalone code reads XAPI_KEY at runtime. Unset XAPI_PROFILE in that process.
+Use --profile <name> when generating to check the key fingerprint at runtime.
+Regenerate after rotating the key. Never paste the key into source code.`;
+
 const GET_HELP = `xapi-to get - Get action schema
 
 USAGE
@@ -114,6 +119,8 @@ FLAGS
   --code <target>           Generate code snippet instead of showing schema
 ${PREVIEW_FLAG}
   --format json|pretty|table  Output format
+
+${CODE_CREDENTIALS}
 
 CODE TARGETS
   curl                      cURL command
@@ -153,6 +160,14 @@ FLAGS
 ${PREVIEW_FLAG}
   --code <target>           Generate code snippet instead of executing
   --format json|pretty|table  Output format
+
+${CODE_CREDENTIALS}
+
+PREVIEW BILLING
+  For each billing.request_ids entry, use the calling key with
+  xapi-to usage wait <request-id>. Check actualCostUsd for the final charge.
+  A zero cost does not prove a preview. Check the calling key's console logs.
+  To select a revision, use Agents → Services → Service preview where available.
 
 CODE TARGETS
   curl                      cURL command
@@ -236,7 +251,11 @@ function positiveIntegerFlag(value: string | undefined, name: string): number | 
 
 /** --preview: also show/allow eligible PREVIEW services (formerly SANDBOX). */
 function previewFlag(flags: Record<string, string>): true | undefined {
-  return flags.preview === 'true' || undefined;
+  switch (flags.preview) {
+    case undefined: case 'false': case '0': case 'no': return undefined;
+    case 'true': case '1': case 'yes': return true;
+    default: err('Invalid --preview value', 'Use --preview, true/1/yes or false/0/no.');
+  }
 }
 
 /** Client options that carry include_preview in POST bodies when --preview is given. */
@@ -445,7 +464,6 @@ export async function actionCall(args: string[], flags: Record<string, string>) 
   if (jsonPath !== undefined && (flags.output !== undefined || stream || flags.code !== undefined)) {
     err('--output-json cannot be combined with --output, --stream or --code');
   }
-  const cfg = getConfig();
   let input: Record<string, unknown> = {};
   if (flags.input) {
     try {
@@ -463,11 +481,12 @@ export async function actionCall(args: string[], flags: Record<string, string>) 
     || (typeof inputMethod === 'string' ? inputMethod.toUpperCase() : undefined);
 
   if (flags.code) {
-    const result = generateCode(flags.code, { actionId: id, input: cleanInput, actionHost: cfg.actionHost, method, includePreview: previewFlag(flags) });
+    const result = generateCode(flags.code, { actionId: id, input: cleanInput, actionHost: XAPI_ACTION_HOST, method, includePreview: previewFlag(flags) });
     outputCode(result, flags);
     return;
   }
 
+  const cfg = getConfig();
   requireApiKey(cfg);
   const callCfg = withPreview(cfg, flags);
   let res: unknown;

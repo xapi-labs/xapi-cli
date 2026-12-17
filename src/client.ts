@@ -3,7 +3,7 @@
  */
 
 import { Agent, fetch as undiciFetch, type Dispatcher } from 'undici/index.js';
-import { scheme, assertAllowedHost } from './config.ts';
+import { scheme, assertAllowedHost, cliCommand } from './config.ts';
 import { lstat, open, rm } from 'node:fs/promises';
 import { readFileSync, type Stats } from 'node:fs';
 import { once } from 'node:events';
@@ -478,14 +478,14 @@ export async function request<T>(
           if (data?.statusCode === 401 || data?.error === 'Unauthorized') {
             throw new BusinessResponseError(
               'Authentication failed: ' + (data.message || 'Invalid or missing API key')
-              + '. Run "npx xapi-to config set apiKey=<key>" to update your key.',
+              + `. Check the active key source with "${cliCommand('config show')}".`,
               body,
             );
           }
           if (data?.error === 'OAuth Required' || (data?.statusCode === 403 && typeof data?.message === 'string' && data.message.includes('OAuth'))) {
             throw new BusinessResponseError(
               (data.message || 'OAuth authorization required')
-              + '. Inspect "xapi-to get <actionId>" and "xapi-to oauth status"; use "xapi-to oauth bind --provider <provider>" only if the endpoint requires your OAuth account.',
+              + `. Inspect "${cliCommand('get <actionId>')}" and "${cliCommand('oauth status')}". Use "${cliCommand('oauth bind --provider <provider>')}" only if the endpoint requires your OAuth account.`,
               body,
             );
           }

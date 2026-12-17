@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { parseYAML } from 'confbox/yaml';
-import { getConfig, requireApiKey } from '../config.ts';
+import { cliCommand, getConfig, requireApiKey } from '../config.ts';
 import { HttpError, isRetryableRequestError } from '../client.ts';
 import { reportApiKeyAccessError } from '../api-key-access-error.ts';
 import { output, err, type OutputFormat } from '../format.ts';
@@ -150,6 +150,9 @@ export async function providerOnboarding(args: string[], flags: Record<string, s
   const [command, ...rest] = args;
   if (flags.help || !command) { console.log(PROVIDER_ONBOARDING_HELP); return; }
   const secrets: string[] = [];
+  // Only recommend reconciliation after a write was attempted. Never echo
+  // untrusted IDs or the submitted configuration into a shell command.
+  let recovery = '';
   const emit = (value: unknown) => output(redactProvider(value, secrets), flags.format as OutputFormat | undefined);
   try {
     if (!Object.hasOwn(FLAGS, command)) throw new Error(`Unknown provider command: ${command}`);
@@ -182,11 +185,12 @@ export async function providerOnboarding(args: string[], flags: Record<string, s
         }
       }
       secrets.push(...collectProviderSecrets(body));
+      recovery = ` No automatic retry was made. Check "${cliCommand('provider list')}" before retrying.`;
       const result = await providerRequest('register-api-service', cfg.apiKey, 'POST', body);
       if (result?.success === false) { emit(result); process.exitCode = 1; return; }
       const service = object(result?.apiService);
       if (result?.success !== true || typeof service?.id !== 'string') {
-        throw new Error('Unexpected import response; creation may have succeeded. Check provider list before retrying');
+        throw new Error('Unexpected import response. Creation may have succeeded.');
       }
       const active = object(service.activeVersion);
       const revision = active ?? (Array.isArray(service.versions) ? object(service.versions[0]) : undefined);
@@ -209,6 +213,7 @@ export async function providerOnboarding(args: string[], flags: Record<string, s
           throw new Error('Merge endpoints require IDs. Use --mode replace for a full list, or --allow-new-endpoints to intentionally create endpoints');
         }
       }
+      recovery = ` No automatic retry was made. Check "${cliCommand('provider get <service-id>')}" and "${cliCommand('provider review <service-id> --revision <revision-id>')}" before retrying.`;
       const revision = await providerRequest(`${base}/versions/${segment(revisionId!)}`, cfg.apiKey, mode === 'merge' ? 'PATCH' : 'PUT', body);
       emit({ serviceId, revisionId, state: revision?.state ?? null, revision });
       return;
@@ -218,6 +223,7 @@ export async function providerOnboarding(args: string[], flags: Record<string, s
       if (changelog !== undefined && changelog.length > 2000) {
         throw new Error('--changelog must be at most 2000 characters');
       }
+      recovery = ` No automatic retry was made. Check "${cliCommand('provider review <service-id> --revision <revision-id>')}" before retrying.`;
       const submission = await providerRequest(`${revisionPath}/submit`, cfg.apiKey, 'POST', changelog ? { changelog } : {});
       emit({ serviceId, revisionId, submission });
       return;
@@ -275,10 +281,7 @@ export async function providerOnboarding(args: string[], flags: Record<string, s
       await waitForPoll(delay, deadline);
     }
   } catch (e) {
-    const suffix = ['import', 'update', 'submit'].includes(command)
-      ? ' No automatic retry was made. Inspect provider list/get/review before retrying.'
-      : '';
-    reportApiKeyAccessError(e, `provider ${command} failed`, { suffix });
+    reportApiKeyAccessError(e, `provider ${command} failed`, { suffix: recovery });
     let message: string;
     if (e instanceof HttpError) {
       // Server errors may echo request bodies (including truncated credentials).
@@ -288,8 +291,7 @@ export async function providerOnboarding(args: string[], flags: Record<string, s
         message += ': revision is not editable. Only DRAFT or PREVIEW can be updated; use a working revision for changes to a published API';
       }
       message = legacyFieldNotice(e) ?? message;
-      if (['import', 'update', 'submit'].includes(command)) message += `${message.endsWith('.') ? '' : '.'} No automatic retry was made; inspect provider list/get/review before retrying`;
     } else message = e instanceof SyntaxError ? 'Invalid JSON response from provider API' : e instanceof Error ? e.message : 'Unknown error';
-    err(`provider ${command} failed`, redactProvider(message, secrets));
+    err(`provider ${command} failed`, redactProvider(message, secrets) + recovery);
   }
 }

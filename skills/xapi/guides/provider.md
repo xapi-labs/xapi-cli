@@ -32,6 +32,8 @@ A key limited to selected services lists only those services and gets
 selection. A missing permission returns `403 API_KEY_SCOPE_MISSING` with
 `requiredPermission` and `grantedBy`. Key permissions, service selection, IP
 allowlist, and limit change only in the console after a full account login.
+For an Agent subaccount, ask the parent to select the Agent in **Agents → Keys**
+and update its key. Keep using the Agent's own scoped key for provider commands.
 
 ## Create and describe a service
 
