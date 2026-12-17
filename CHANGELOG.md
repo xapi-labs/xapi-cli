@@ -13,6 +13,21 @@
 * **cli:** honor Node proxy settings from --config-file for requests and transfers ([#119](https://github.com/xapi-labs/xapi-cli/issues/119)) ([9a032ba](https://github.com/xapi-labs/xapi-cli/commit/9a032ba8fefda5e17f77a12a3f6a5629539242a7))
 * **skill:** keep the selected profile for top-ups and guide Worker subaccounts through funding and recovery ([#116](https://github.com/xapi-labs/xapi-cli/issues/116)) ([447179c](https://github.com/xapi-labs/xapi-cli/commit/447179c205f62f145fd06bf94d097ef8372f6b8b))
 
+### Node.js proxy compatibility
+
+When you start Node.js with `--config-file` (default `node.config.json`) or `--config-file=path`, the CLI now honors the file’s proxy settings. The experimental flag names still work. This fixes two issues seen on Node.js 24.23.0 and 24.24.0.
+
+- **Proxy enabled in the file.** Requests, control sessions, streams and downloads now follow Node’s proxy and `NO_PROXY` settings. Previously, they could bypass the proxy.
+- **Proxy disabled in the file.** Even with `NODE_USE_ENV_PROXY=1`, requests and control sessions now connect directly with the CLI’s usual request deadlines.
+
+### Using profiles and funding accounts
+
+- **Choose a key per agent.** Save an existing key with `xapi-to profile add research` using the hidden prompt or stdin. Set `XAPI_PROFILE=research` for one agent, or repeat `--profile research` on each command. Check the name and fingerprint with `xapi-to profile show` using the same selector. Avoid switching the shared default between agents.
+- **Single-key compatibility.** Existing configurations still work. Before selecting a profile, unset both `XAPI_KEY` and `XAPI_API_KEY`. The CLI stops if either variable conflicts with a profile selector. Use the same profile-aware CLI across agents sharing a Worker project.
+- **Skills and templates.** The `xapi`, `xapi-provider` and `xapi-workers` skills cover local profile management. Worker templates show how to deploy with the selected profile.
+- **Payment links.** Keep the same profile for balance checks and Stripe or x402 links. Only eligible standalone accounts can top up directly. The CLI creates links locally without checking eligibility. Keep them private because they may contain an API key.
+- **Fund an Agent and restore a Worker.** Ask the parent to check the Agent key limit and fund the subaccount in **Console → Agents**. Funding alone does not resume a suspended Worker. Check `workers retention show` for the same Worker, environment and profile. Use `workers retention resume` only for confirmed financial retention with sufficient funds and authorization to recover.
+
 ## [0.3.6](https://github.com/xapi-labs/xapi-cli/compare/v0.3.5...v0.3.6) (2026-12-09)
 
 
