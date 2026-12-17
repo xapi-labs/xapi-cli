@@ -182,5 +182,5 @@ When a user asks to register for a platform using SMS verification:
 
 - **"Bad product"** → Rediscover the current action/product with `search`, `get`, or the products endpoint; do not keep guessing paid inputs.
 - **SMS never arrives** → Inspect the order's allowed cancel/ban actions and terms. Ask before buying another number in a different country.
-- **Insufficient balance** — If unsure which account owns the key, confirm with the issuer first. `VIRTUAL` alone is ambiguous. For an Agent subaccount, ask the parent to check the key limit and fund it in **Console → Agents**. Only an eligible standalone account should run `npx xapi-to topup --method stripe --amount 10`. Keep the payment link private.
+- **Insufficient balance** — If unsure, confirm the account with the key issuer first. `VIRTUAL` alone is ambiguous. For an Agent subaccount, ask the parent to check the key limit and fund it in **Console → Agents**. Only an eligible standalone account can [generate a private payment link](../SKILL.md#account-management). Keep the original `XAPI_PROFILE` or repeat the original `--profile` on every command, including `topup`.
 - **Number rejected by platform** → Some platforms block certain countries. Try USA or UK numbers.
