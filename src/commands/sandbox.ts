@@ -984,16 +984,17 @@ export async function sandboxSnapshot(args: string[], flags: Record<string, stri
   help(flags, 'snapshot');
   validateFlags(flags, 'snapshot', ['idempotency-key']);
   const id = instanceId(args, 'usage: xapi-to sandbox snapshot <id>');
+  const opts = sandboxOptions(flags);
   const clientIdempotencyKey = flagValue(flags, 'idempotency-key') || `cli:snapshot:${randomUUID()}`;
   try {
-    const operation = await sandbox.sandboxStateAction(sandboxOptions(flags), id, 'snapshot', {
+    const operation = await sandbox.sandboxStateAction(opts, id, 'snapshot', {
       idempotencyKey: clientIdempotencyKey,
     });
     output({ ...operation, clientIdempotencyKey }, flags.format as any);
   } catch (error: any) {
     err('sandbox snapshot failed', {
       message: error.message, instanceId: id, clientIdempotencyKey,
-      recovery: { inspect: `xapi-to sandbox get ${id}`, retry: `repeat with --idempotency-key ${clientIdempotencyKey}` },
+      recovery: { inspect: recoveryCommand(opts, 'get', id), retry: `repeat with --idempotency-key ${clientIdempotencyKey}` },
     });
   }
 }

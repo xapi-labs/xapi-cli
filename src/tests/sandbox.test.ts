@@ -81,12 +81,19 @@ describe('sandbox commands', () => {
     expect(outputSpy).toHaveBeenCalledWith({ id: 'snap-op', status: 'SUCCEEDED', clientIdempotencyKey: 'snap-key' }, undefined);
   });
 
-  it('keeps the snapshot recovery key after a lost response without replaying', async () => {
+  it('keeps the snapshot key and selected route after a lost response without replaying', async () => {
     const action = spyOn(sandboxClient, 'sandboxStateAction').mockRejectedValue(new Error('response lost'));
-    spies.push(action);
-    await expect(sandboxSnapshot(['box'], { 'idempotency-key': 'snap-key' })).rejects.toThrow('err called');
+    const profile = spyOn(config, 'selectedProfileName').mockReturnValue('beta');
+    spies.push(action, profile);
+    await expect(sandboxSnapshot(['box'], { provider: 'daytona', 'idempotency-key': 'snap-key' })).rejects.toThrow('err called');
     expect(action).toHaveBeenCalledTimes(1);
-    expect(errSpy).toHaveBeenCalledWith('sandbox snapshot failed', expect.objectContaining({ instanceId: 'box', clientIdempotencyKey: 'snap-key', message: 'response lost' }));
+    expect(errSpy).toHaveBeenCalledWith('sandbox snapshot failed', expect.objectContaining({
+      instanceId: 'box', clientIdempotencyKey: 'snap-key', message: 'response lost',
+      recovery: {
+        inspect: 'xapi-to sandbox get box --profile beta --host https://sandbox.test.xapi.to --provider daytona',
+        retry: 'repeat with --idempotency-key snap-key',
+      },
+    }));
   });
 
   it('advertises every adapter-backed provider in the top-level help', () => {
