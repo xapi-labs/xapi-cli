@@ -1078,6 +1078,7 @@ async function runWorkersCommand(
             clientOptions: options(),
             nonInteractive,
             retentionPriceVersion: flags["retention-price-version"],
+            onProgress: (message) => console.error(message),
             onPlan: nonInteractive ? undefined : (plan) => output(plan),
           }),
         );
@@ -1129,6 +1130,7 @@ async function runWorkersCommand(
             configPath: flags.config,
             clientOptions: options(),
             nonInteractive,
+            onProgress: (message) => console.error(message),
             onPlan: nonInteractive ? undefined : (plan) => {
               if ((flags.format || getFormat()) === 'json') console.error(JSON.stringify(plan));
               else output(plan, flags.format as OutputFormat | undefined);
