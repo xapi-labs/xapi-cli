@@ -38,6 +38,10 @@ funding freeze. Read `deployments[].containerRollout` from `workers get --format
 recorded configuration progress; do not resubmit a deployment because native
 confirmation is pending. Seven-day preservation covers code/configuration and
 native persistent resources, not automatic recovery of ephemeral disk files.
+Deployments and rollbacks request async acceptance (`Prefer: respond-async`) and
+poll `GET /api/v1/workers/:id/deployments/:deploymentId` with progressive backoff
+(up to 15 minutes by default, configurable via `XAPI_DEPLOYMENT_TIMEOUT_MS`),
+so large static-asset uploads do not fail on 60s gateway timeouts.
 
 Use this guide when the user wants to deploy an API, Webhook, Chat endpoint, scheduled JavaScript task, or persistent Agent to xAPI-managed Cloudflare Workers for Platforms.
 

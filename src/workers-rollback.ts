@@ -5,13 +5,14 @@ import { HttpError } from "./client.ts";
 import type { WorkersClientOptions } from "./workers-client.ts";
 import * as workersClient from "./workers-client.ts";
 import { WorkerPushError, checkWorkerHealth, shouldReconcileWrite } from "./workers-push.ts";
+import { waitForWorkerDeployment } from "./workers-deployment-wait.ts";
 import { loadWorkerProject } from "./workers-project.ts";
 
 type UnknownRecord = Record<string, unknown>;
-const DEPLOYMENT_TIMEOUT_MS = 3 * 60_000;
 
 export interface RollbackClient {
   getWorker(options: WorkersClientOptions, id: string): Promise<unknown>;
+  getWorkerDeployment?: typeof workersClient.getWorkerDeployment;
   rollbackWorker(
     options: WorkersClientOptions,
     id: string,
@@ -44,6 +45,7 @@ export interface RollbackWorkerProjectOptions {
   client?: RollbackClient;
   confirm?: (plan: WorkerRollbackPlan) => Promise<boolean>;
   onPlan?: (plan: WorkerRollbackPlan) => void;
+  onProgress?: (message: string) => void;
   fetchPublic?: typeof fetch;
   sleep?: (milliseconds: number) => Promise<void>;
 }
@@ -269,40 +271,19 @@ async function waitForActiveRollback(
   deployment: UnknownRecord,
   serverIdempotencyKey: string,
   sleep: (milliseconds: number) => Promise<void>,
+  onProgress?: (message: string) => void,
 ): Promise<UnknownRecord> {
-  const started = Date.now();
-  let current = deployment;
-  while (true) {
-    const status = text(current.status);
-    if (status === "ACTIVE") return current;
-    if (status === "FAILED") {
-      throw new WorkerPushError("Worker rollback deployment failed", {
-        workerId,
-        deploymentId: text(current.id),
-        errorCode: text(current.errorCode),
-        errorMessage: text(current.errorMessage),
-      });
-    }
-    if (status !== "DEPLOYING") {
-      throw new WorkerPushError(
-        `Worker rollback returned status ${status || "UNKNOWN"}`,
-      );
-    }
-    if (Date.now() - started >= DEPLOYMENT_TIMEOUT_MS) {
-      throw new WorkerPushError(
-        "Timed out waiting for rollback deployment to become ACTIVE",
-        { workerId, deploymentId: text(current.id) },
-      );
-    }
-    await sleep(1_000);
-    const worker = record(await api.getWorker(options, workerId), "Worker");
-    const reconciled = deploymentFromWorker(
-      worker,
-      text(current.id),
-      serverIdempotencyKey,
-    );
-    if (reconciled) current = reconciled;
-  }
+  return waitForWorkerDeployment({
+    api,
+    clientOptions: options,
+    workerId,
+    deployment,
+    idempotencyKey: serverIdempotencyKey,
+    label: "rollback deployment",
+    sleep,
+    onProgress,
+    createError: (message, recovery) => new WorkerPushError(message, recovery),
+  });
 }
 
 function isUnsupportedExpectedActiveDeploymentError(error: unknown): boolean {
@@ -398,6 +379,7 @@ export async function rollbackWorkerProject(
     deployment,
     serverIdempotencyKey,
     wait,
+    options.onProgress,
   );
   const deploymentIdentityResult = deploymentIdentity(
     active,
