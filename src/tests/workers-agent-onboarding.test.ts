@@ -13,6 +13,19 @@ function init(template: string) {
 }
 
 describe("Agent/Chat generated setup requirements", () => {
+  for (const template of ["agent", "chat", "persistent-agent", "worker", "webhook"]) {
+    test(`${template} deployment examples require the intended profile and don't store its name`, () => {
+      const project = init(template);
+      const file = ["worker", "webhook"].includes(template) ? "README.md" : "TEMPLATE.md";
+      const guide = readFileSync(join(project.rootDir, file), "utf8");
+      const commands = guide.split("\n").filter(line => /\b(?:npx xapi-to|xapi) workers /.test(line));
+      expect(guide).toContain("Do not create another Worker");
+      expect(guide).toContain("`XAPI_PROFILE` unset");
+      expect(guide).toContain("checks the key fingerprint");
+      expect(commands.length).toBeGreaterThan(0);
+      for (const line of commands) expect(line).toContain('--profile "$DEPLOY_PROFILE"');
+    });
+  }
   for (const template of ["agent", "chat"]) {
     test(`${template} explains the generated toolchain and works without a global CLI`, () => {
       const project = init(template);

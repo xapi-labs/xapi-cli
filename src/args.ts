@@ -28,21 +28,33 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (!onlyPositional && arg.startsWith('--')) {
       const eq = arg.indexOf('=');
-      if (eq !== -1) {
-        // --key=value — unambiguous, so the value may start with "--".
-        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
-        i++;
-        continue;
+      const key = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+      // Some commands tolerate unknown options. Never silently charge a
+      // different account for a recognizable profile selector.
+      if (key !== 'profile' && /^profile(?:[-_]?(?:name|id))?$/i.test(key)) {
+        throw new Error('Unsupported profile selector. Use --profile <name>.');
       }
-      const key = arg.slice(2);
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith('--')) {
-        flags[key] = next;
-        i += 2;
-      } else {
-        flags[key] = 'true';
-        i++;
+      let value: string | undefined;
+      if (eq !== -1) value = arg.slice(eq + 1);
+      else if (next !== undefined && !next.startsWith('--')) value = argv[++i];
+
+      // Check before replacing a missing value with the boolean sentinel.
+      if (key === 'profile') {
+        if (!value?.trim()) throw new Error('--profile requires a name');
+        if ('profile' in flags) throw new Error('Specify --profile only once');
       }
+      if (key === 'idempotency-key' || key === 'idempotencyKey') {
+        if (!value?.trim()) throw new Error('--idempotency-key requires a non-empty value');
+        if ('idempotency-key' in flags || 'idempotencyKey' in flags) {
+          throw new Error('Specify --idempotency-key only once');
+        }
+      }
+      if (key === 'preview' && 'preview' in flags) {
+        throw new Error('Specify --preview only once');
+      }
+      flags[key] = value ?? 'true';
+      i++;
     } else {
       positional.push(arg);
       i++;

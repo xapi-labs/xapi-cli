@@ -1,3 +1,4 @@
+import { workerCli } from "./workers-follow-up.ts";
 import {
   normalizeNativeWorkerOptions,
   normalizeWorkerObservability,
@@ -16,14 +17,15 @@ import {
   readFileSync,
   realpathSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, extname, relative, resolve, sep } from "node:path";
 import { parse as parseJsonc, printParseErrorCode } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 import {
-  loadWorkerProject,
+  readWorkerProject,
+  withWorkerConfigLock,
+  replaceWorkerConfig,
   assertWorkerContainerBindings,
   WORKER_PROJECT_CONFIG_FILE,
   WORKER_PROJECT_SCHEMA_URL,
@@ -1312,7 +1314,8 @@ export function importWranglerProject(
   const productionContainers = sharedContainers ? undefined : containerApplications(desired.production.config, desired.production.config, entries) ?? [];
   // A reviewed re-import must not change physical resource identity merely
   // because a newly added alias sorts before the original binding.
-  const previous = options.force && existsSync(configPath) ? loadWorkerProject(rootDir, configPath).config : undefined;
+  const original = options.force && existsSync(configPath) ? readWorkerProject(rootDir, configPath) : undefined;
+  const previous = original?.project.config;
   const previewResources = resourceList(
     desired.preview.config,
     desired.preview.prefix,
@@ -1497,9 +1500,8 @@ export function importWranglerProject(
     );
   }
   assertWorkerContainerBindings(parsed.data);
-  writeFileSync(configPath, `${JSON.stringify(parsed.data, null, 2)}\n`, {
-    encoding: "utf8",
-    flag: "w",
+  withWorkerConfigLock(configPath, original?.content, () => {
+    replaceWorkerConfig(configPath, JSON.stringify(parsed.data, null, 2) + "\n");
   });
   return {
     rootDir,
@@ -1509,9 +1511,9 @@ export function importWranglerProject(
     config: parsed.data,
     nextSteps: [
       `Review ${WORKER_PROJECT_CONFIG_FILE}`,
-      "For required Secrets on a new project: workers create --config xapi.worker.json creates and links the record without building, provisioning resources or publishing; set Secrets, then plan/push. Interactive push can also save workerId and stop before upload/deploy",
+      `For required Secrets on a new project: ${workerCli("create")} --config xapi.worker.json creates and links the record without building, provisioning resources or publishing; set Secrets, then plan/push. Interactive push can also save workerId and stop before upload/deploy`,
       "Review public Wrangler vars; sensitive values belong in explicitly declared Secrets",
-      "xapi workers plan --env preview",
+      `${workerCli("plan")} --env preview`,
     ],
   };
 }

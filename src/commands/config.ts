@@ -3,7 +3,7 @@
  */
 
 import { readFileSync } from 'fs';
-import { getApiKeySource, getConfig, saveConfig, showConfig } from '../config.ts';
+import { configWriteTarget, getApiKeySource, getConfig, saveConfig, showConfig } from '../config.ts';
 import { healthCheck } from '../client.ts';
 import { output, err } from '../format.ts';
 
@@ -13,7 +13,7 @@ USAGE
   xapi-to config <command> [flags]
 
 COMMANDS
-  show                       Show current config (host, apiKey path, etc.)
+  show                       Show profile, key fingerprint, source and host
   set apiKey=<key>           Save API key to ~/.xapi/config.json (apiKey=- reads from stdin)
   health                     Check backend connectivity (alias: xapi-to health)
 
@@ -21,12 +21,17 @@ FLAGS
   --format json|pretty|table   Output format
 
 ENVIRONMENT OVERRIDES
-  XAPI_KEY takes precedence over XAPI_API_KEY, which takes precedence over the file.
+  Use --profile <name> or XAPI_PROFILE to select a saved key.
+  XAPI_KEY and XAPI_API_KEY conflict with XAPI_PROFILE and --profile.
+  For a named profile use profile add <name> --replace instead of config set.
   Saving a file key does not replace an active environment-variable key.
+  If a concurrent change blocks a save, check config show before retrying.
+  Ordinary and linked configs need a readable, writable file and writable parent.
+  Different homes writing the same file share its lock.
 
 EXAMPLES
   xapi-to config show
-  xapi-to config set apiKey=xapi_abc123
+  xapi-to config show --profile research
   echo "$XAPI_KEY" | xapi-to config set apiKey=-   # keeps the key out of shell history
   xapi-to config health
 `;
@@ -42,8 +47,12 @@ export async function configShow(args: string[], flags: Record<string, string>) 
 }
 
 export async function configSet(args: string[], flags: Record<string, string>) {
+  if (getApiKeySource() === 'profile') {
+    err('config set cannot overwrite a profile', 'Use "xapi-to profile add <name> --replace" to rotate its key.');
+  }
   // xapi-to config set apiKey=xapi_xxx   (or apiKey=- to read the key from stdin)
   if (args.length === 0) err('usage: xapi-to config set apiKey=<key>');
+  const target = configWriteTarget();
   const updates: { apiKey?: string } = {};
   for (const arg of args) {
     const eq = arg.indexOf('=');
@@ -60,7 +69,7 @@ export async function configSet(args: string[], flags: Record<string, string>) {
     updates.apiKey = value;
   }
   const sourceBeforeSave = getApiKeySource();
-  saveConfig(updates);
+  saveConfig(updates, target);
   const source = sourceBeforeSave === 'XAPI_KEY' || sourceBeforeSave === 'XAPI_API_KEY'
     ? sourceBeforeSave
     : 'file';

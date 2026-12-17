@@ -1,3 +1,4 @@
+import { workerCli } from "./workers-follow-up.ts";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { isRetryableRequestError } from "./client.ts";
@@ -399,8 +400,8 @@ export async function rollbackWorkerProject(
     health,
     dataAndSecretsRolledBack: false,
     commands: {
-      logs: `xapi workers logs ${prepared.plan.workerId} --env ${prepared.plan.environment}`,
-      inspect: `xapi workers get ${prepared.plan.workerId}`,
+      logs: `${workerCli("logs")} ${prepared.plan.workerId} --env ${prepared.plan.environment}`,
+      inspect: `${workerCli("get")} ${prepared.plan.workerId}`,
     },
   };
 }

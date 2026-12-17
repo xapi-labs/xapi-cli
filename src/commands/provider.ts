@@ -8,6 +8,7 @@ import { providerOnboarding, PROVIDER_ONBOARDING_HELP } from './provider-onboard
 import { uploadProviderLogo } from '../provider-logo.ts';
 import { legacyFieldNotice, redactProvider } from '../provider-client.ts';
 import {
+  cliCommand,
   getConfig,
   requireApiKey,
   XAPI_API_HOST,
@@ -508,7 +509,7 @@ function defaultMajorConflict(error: HttpError): string | undefined {
   const live = Array.isArray(body.liveMajors)
     ? body.liveMajors.filter((v): v is string => typeof v === 'string' && /^v\d+$/.test(v))
     : [];
-  const target = live[0] ?? '<other-major>';
+  const target = live.length === 1 ? live[0].slice(1) : '<other-major>';
   return `HTTP 409: other majors are still live (${live.join(', ') || 'unknown'}). ` +
-    `Switch the default first: xapi-to provider default-major <service-id> ${target.replace(/^v/, '')}, then deprecate.`;
+    `Switch the default first: ${cliCommand(`provider default-major <service-id> ${target}`)}, then deprecate.`;
 }

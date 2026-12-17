@@ -22,7 +22,7 @@ import {
   SandboxAgent,
   shell,
 } from '@openai/agents/sandbox';
-import { getConfig } from '../src/config.ts';
+import { getApiKeySource, getConfig } from '../src/config.ts';
 import { XapiAgentsSandboxClient } from '../src/openai-sandbox-client.ts';
 import { sandboxHistory } from '../src/sandbox-client.ts';
 
@@ -87,12 +87,9 @@ async function probeDeepSeek(apiKey: string) {
 }
 
 const cfg = getConfig();
-const configuredApiKey = process.env.XAPI_KEY || process.env.XAPI_API_KEY || cfg.apiKey;
-const configuredKeySource = process.env.XAPI_KEY
-  ? 'XAPI_KEY'
-  : process.env.XAPI_API_KEY
-    ? 'XAPI_API_KEY'
-    : '~/.xapi/config.json';
+const configuredApiKey = cfg.apiKey;
+const source = getApiKeySource();
+const configuredKeySource = source === 'file' ? '~/.xapi/config.json' : source;
 const sandboxApiKey =
   process.env.XAPI_SANDBOX_KEY || process.env.XAPI_TEST_API_KEY || configuredApiKey;
 const aiApiKey = process.env.XAPI_AI_KEY || configuredApiKey;

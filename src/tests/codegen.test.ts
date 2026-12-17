@@ -2,8 +2,9 @@
  * Tests for code generation module
  */
 
-import { describe, it, expect } from 'bun:test';
+import { describe, it, expect, spyOn } from 'bun:test';
 import { resolveTarget, buildDefaultInput, generateCode } from '../codegen.ts';
+import * as config from '../config.ts';
 
 describe('resolveTarget', () => {
   it('resolves short aliases', () => {
@@ -120,6 +121,18 @@ describe('buildDefaultInput', () => {
 });
 
 describe('generateCode', () => {
+  it('includes the runtime key check for all profile-bound targets', () => {
+    const spy = spyOn(config, 'selectedProfileFingerprint').mockReturnValue('sha256:0123456789ab');
+    try {
+      for (const target of ['curl', 'py', 'py.httpx', 'js', 'js.axios', 'ts', 'go']) {
+        const { code } = generateCode(target, params);
+        expect(code).toContain('0123456789ab');
+        expect(code).toContain('XAPI_PROFILE');
+        expect(code).toContain('XAPI_KEY does not match');
+      }
+    } finally { spy.mockRestore(); }
+  });
+
   const params = {
     actionId: 'twitter.tweet_detail',
     input: { tweet_id: '123' },
@@ -283,9 +296,11 @@ describe('generateCode', () => {
   });
 
   describe('curl header quoting', () => {
-    it('uses double quotes for XAPI-Key header to prevent word splitting', () => {
+    it('quotes the key and passes the header on stdin, outside curl arguments', () => {
       const result = generateCode('curl', params);
-      expect(result.code).toContain('-H "XAPI-Key: ${XAPI_KEY}"');
+      expect(result.code).toContain('"$XAPI_KEY" | curl -X POST');
+      expect(result.code).toContain('-H @-');
+      expect(result.code.split('| curl')[1]).not.toContain('XAPI_KEY');
     });
   });
 });

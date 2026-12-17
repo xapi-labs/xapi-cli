@@ -1,4 +1,5 @@
 import { HttpError } from './client.ts';
+import { cliCommand } from './config.ts';
 import { err } from './format.ts';
 
 const permissions = new Set([
@@ -57,7 +58,7 @@ export function reportApiKeyAccessError(
   } else if (status === 403) {
     hint = 'Check API key permissions, resource ownership and scope, and IP restrictions in the xAPI Console.';
   } else if (status === 401) {
-    hint = 'Check whether the active API key is valid or expired. XAPI_KEY takes precedence over XAPI_API_KEY and the saved key. To update the saved key, use xapi-to config set apiKey=-.';
+    hint = `Check whether the active API key is valid or expired. Verify the source with ${cliCommand('config show')}. For a profile, use xapi-to profile add <name> --replace.`;
   } else if (status === 404) {
     hint = 'The resource was not found or the active API key cannot access it. Check its ID, account, and resource scope.';
   } else {

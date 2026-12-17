@@ -1,13 +1,13 @@
 /**
  * Config management
  * Only apiKey is user-configurable. Host is built-in.
- * Reads from env var XAPI_KEY or ~/.xapi/config.json
+ * Resolve a named profile once per CLI process, before dispatch.
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'fs';
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, chmodSync } from 'fs';
 import { err } from './format.ts';
-import { homedir } from 'os';
-import { join } from 'path';
+import { dirname, join, sep } from 'path';
+import { configDir as CONFIG_DIR, defaultProfile, fingerprint, localFileVersion, readProfile, withProfileLock, writeLocal } from './profiles.ts';
 
 export const XAPI_ACTION_HOST = process.env.XAPI_ACTION_HOST || 'action.xapi.to'; // action service (capabilities + APIs)
 export const XAPI_API_HOST = process.env.XAPI_API_HOST || 'api.xapi.to';          // auth + agent API
@@ -96,47 +96,92 @@ export interface XapiConfig {
   apiKey?: string;
 }
 
-export type ApiKeySource = 'XAPI_KEY' | 'XAPI_API_KEY' | 'file' | 'none';
+export type ApiKeySource = 'XAPI_KEY' | 'XAPI_API_KEY' | 'file' | 'profile' | 'none';
 
-const CONFIG_DIR = join(homedir(), '.xapi');
 const CONFIG_FILE = join(CONFIG_DIR, 'config.json');
+let active: (ReturnType<typeof readProfile> & { source: string }) | null | undefined;
 
-function loadFileConfig(): { apiKey?: string } {
-  if (!existsSync(CONFIG_FILE)) return {};
+// Pin both key and cache directory for this invocation, even if a different
+// process changes the default while a request is in flight.
+export function selectProfile(explicit?: string) {
+  const env = process.env;
+  const selected = explicit ?? env.XAPI_PROFILE;
+  if (env.XAPI_KEY || env.XAPI_API_KEY) {
+    if (selected !== undefined) throw new Error('Cannot combine --profile or XAPI_PROFILE with XAPI_KEY or XAPI_API_KEY. Unset both key variables first.');
+    active = null;
+    return;
+  }
+  if (selected === undefined && env.XAPI_WORKER_BUILD === '1') {
+    throw new Error('Worker builds cannot use implicit account credentials. Select a profile explicitly for a nested CLI command.');
+  }
+  const name = selected ?? defaultProfile();
+  const source = explicit !== undefined ? '--profile' : env.XAPI_PROFILE !== undefined ? 'XAPI_PROFILE' : 'default';
+  const profile = name === undefined ? null : { ...readProfile(name), source };
+  // The old default may have been removed and its name re-used during the read.
+  if (profile && source === 'default' && defaultProfile() !== name) {
+    throw new Error('Default profile changed during selection. Retry or select a profile explicitly.');
+  }
+  active = profile;
+}
+
+function loadFileConfig(requireReadable = false): { apiKey?: string } {
+  if (!requireReadable && !existsSync(CONFIG_FILE)) return {};
   try {
     const parsed = JSON.parse(readFileSync(CONFIG_FILE, 'utf-8'));
-    if (!parsed || typeof parsed !== 'object') return {};
-    return typeof parsed.apiKey === 'string' && parsed.apiKey.trim()
-      ? { apiKey: parsed.apiKey }
-      : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error();
+    if (typeof parsed.apiKey === 'string' && parsed.apiKey.trim()) return { apiKey: parsed.apiKey };
+    if (requireReadable && 'apiKey' in parsed) throw new Error();
+    return {};
   } catch {
+    if (requireReadable) throw new Error('Cannot read config.json. Check the existing configuration before registering.');
     return {};
   }
 }
 
+/** Only expose the validated name for follow-up commands. Never resolve a
+ * default here, since local commands can run without reading credentials. */
+export function selectedProfileName(): string | undefined {
+  return active?.name;
+}
+
+export function selectedProfileFingerprint(): string | undefined {
+  return active ? fingerprint(active.apiKey) : undefined;
+}
+
+// For follow-up instructions. Only append the already validated local name.
+export function cliCommand(command: string): string {
+  return `xapi-to ${command}` + (active ? ` --profile ${active.name}` : '');
+}
+
 /** Cached login session for JWT-only account routes; lives beside config.json. */
 export function sessionFile(): string {
-  return join(CONFIG_DIR, 'session.json');
+  return join(active?.dir ?? CONFIG_DIR, 'session.json');
 }
 
 /** True only for the key literally stored in config.json, never an env override. */
 export function isStoredApiKey(apiKey: string): boolean {
+  if (active) {
+    try { return active.apiKey === apiKey && readProfile(active.name).apiKey === apiKey; }
+    catch { return false; }
+  }
   if (process.env.XAPI_KEY || process.env.XAPI_API_KEY) return false;
   return loadFileConfig().apiKey === apiKey;
 }
 
 export function getApiKeySource(): ApiKeySource {
+  if (active) return 'profile';
   if (process.env.XAPI_KEY) return 'XAPI_KEY';
   if (process.env.XAPI_API_KEY) return 'XAPI_API_KEY';
   return loadFileConfig().apiKey ? 'file' : 'none';
 }
 
 export function getConfig(): XapiConfig {
-  const file = loadFileConfig();
+  // The packaged SDK examples also call getConfig without the CLI router.
+  if (active === undefined) selectProfile();
   return {
     actionHost: XAPI_ACTION_HOST,
     sandboxHost: XAPI_SANDBOX_HOST,
-    apiKey: process.env.XAPI_KEY || process.env.XAPI_API_KEY || file.apiKey,
+    apiKey: active?.apiKey || process.env.XAPI_KEY || process.env.XAPI_API_KEY || loadFileConfig().apiKey,
   };
 }
 
@@ -146,15 +191,69 @@ export function requireApiKey(cfg: XapiConfig): void {
   }
 }
 
-export function saveConfig(updates: { apiKey?: string }): void {
-  const current = loadFileConfig();
-  const merged = { ...current, ...updates };
-  if (!existsSync(CONFIG_DIR)) mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
-  if (process.platform !== 'win32') chmodSync(CONFIG_DIR, 0o700);
-  writeFileSync(CONFIG_FILE, JSON.stringify(merged, null, 2), { mode: 0o600 });
-  // `mode` only applies when a file is created. Repair permissions as well when
-  // overwriting a config file created by an older CLI version.
-  if (process.platform !== 'win32') chmodSync(CONFIG_FILE, 0o600);
+const CONFIG_BUSY = 'Configuration file busy. Check the active writer before retrying.';
+
+// Capture the destination before waiting for stdin or a registration response.
+// Rename beside a managed file, never over the user's config.json symlink.
+export function configWriteTarget(options: { registration?: boolean } = {}) {
+  const entry = lstatSync(CONFIG_FILE, { throwIfNoEntry: false });
+  let file = CONFIG_FILE;
+  if (entry) {
+    try {
+      if (entry.isSymbolicLink()) {
+        file = realpathSync.native(CONFIG_FILE);
+        const root = realpathSync.native(CONFIG_DIR);
+        if (file.startsWith(join(root, 'profiles') + sep) ||
+            file === join(root, 'default-profile') || file === join(root, 'session.json')) throw new Error();
+      }
+      // rename can replace a read-only file in a writable directory.
+      const stat = lstatSync(file);
+      if (!stat.isFile() || !(stat.mode & 0o444) || !(stat.mode & 0o222)) throw new Error();
+      accessSync(file, constants.R_OK | constants.W_OK);
+      accessSync(dirname(file), constants.W_OK);
+    } catch {
+      const name = entry.isSymbolicLink() ? 'the linked config.json' : 'config.json';
+      throw new Error(`Cannot safely update ${name}. Check the target file and its directory.`);
+    }
+    if (options.registration) loadFileConfig(true);
+  }
+  // Avoid creating an account when a known writer already owns the file.
+  // The actual commit must still acquire the lock after the network request.
+  if (options.registration && lstatSync(file + '.xapi.lock', { throwIfNoEntry: false })) {
+    throw new Error(CONFIG_BUSY);
+  }
+  return { file, version: localFileVersion(file) };
+}
+
+// Different HOME directories may link to the same config. The sidecar stays
+// stable across atomic replacements and is shared with direct-path writers.
+function withConfigFileLock(file: string, commit: () => void) {
+  const lock = file + '.xapi.lock';
+  try {
+    mkdirSync(lock, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    throw new Error(CONFIG_BUSY);
+  }
+  try { commit(); }
+  finally { rmdirSync(lock); }
+}
+
+export function saveConfig(updates: { apiKey?: string }, expected: ReturnType<typeof configWriteTarget> & { apiKey?: string }): void {
+  withProfileLock(() => withConfigFileLock(expected.file, () => {
+    if (!process.env.XAPI_KEY && !process.env.XAPI_API_KEY && defaultProfile() !== undefined) {
+      throw new Error('A default profile is now active. Check "xapi-to config show" before changing the file key.');
+    }
+    const target = configWriteTarget();
+    const current = loadFileConfig('apiKey' in expected && target.version !== undefined);
+    // --force applies only to the key observed before registration.
+    if (target.file !== expected.file || target.version !== expected.version ||
+        ('apiKey' in expected && current.apiKey !== expected.apiKey)) {
+      throw new Error('The saved configuration changed. Check "xapi-to config show" before changing the file key.');
+    }
+    if (process.platform !== 'win32') chmodSync(CONFIG_DIR, 0o700);
+    writeLocal(target.file, JSON.stringify({ ...current, ...updates }, null, 2), target.version !== undefined);
+  }));
 }
 
 export function showConfig(): Record<string, unknown> {
@@ -162,10 +261,13 @@ export function showConfig(): Record<string, unknown> {
   return {
     actionHost: cfg.actionHost,
     sandboxHost: cfg.sandboxHost,
-    apiKey: cfg.apiKey ? `${cfg.apiKey.slice(0, 8)}...` : undefined,
+    apiKey: cfg.apiKey ? (active || cfg.apiKey.length <= 8 ? '***' : `${cfg.apiKey.slice(0, 8)}...`) : undefined,
+    ...(cfg.apiKey && { fingerprint: fingerprint(cfg.apiKey) }),
+    profile: active?.name ?? null,
     source: {
       apiKey: getApiKeySource(),
+      ...(active && { profile: active.source }),
     },
-    configFile: CONFIG_FILE,
+    configFile: active?.file ?? CONFIG_FILE,
   };
 }

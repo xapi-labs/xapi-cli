@@ -9,7 +9,7 @@ const apiKey = 'xapi_scope_fixture_only';
 const privateBody = `sensitive response data for ${apiKey}`;
 const workerId = '22222222-2222-4222-8222-222222222222';
 
-async function runCommand(args: string[], respond: (request: Request) => Response) {
+async function runCommand(args: string[], respond: (request: Request) => Response | Promise<Response>) {
   const cwd = await mkdtemp(join(tmpdir(), 'xapi-scope-command-'));
   const requests: string[] = [];
   const server = Bun.serve({
@@ -24,7 +24,10 @@ async function runCommand(args: string[], respond: (request: Request) => Respons
   try {
     const child = Bun.spawn([process.execPath, entry, ...args, '--format', 'json'], {
       cwd,
-      env: { PATH: process.env.PATH, XAPI_KEY: apiKey, XAPI_API_HOST: `127.0.0.1:${server.port}` },
+      env: {
+        PATH: process.env.PATH, HOME: cwd, XAPI_KEY: apiKey,
+        XAPI_API_HOST: `127.0.0.1:${server.port}`, XAPI_ACTION_HOST: `127.0.0.1:${server.port}`,
+      },
       stdout: 'pipe',
       stderr: 'pipe',
     });
@@ -48,6 +51,39 @@ const scopeDenied = (requiredPermission: string) => Response.json({
   message: privateBody,
   grantedBy: [privateBody],
 }, { status: 403 });
+
+const transfer = ['earnings', 'transfer', '1'];
+const call = ['call', 'svc.op', '--input', '{}'];
+
+for (const args of [
+  [...transfer, '--idempotency-key', 'retry-1', '--agent', 'child-a'],
+  [...transfer, '--idempotency-key', 'retry-1', '--preview'],
+  [...call, '--agent-id=child-a'],
+  ['topup', '--subaccount-id', 'child-a'],
+  ['provider', 'list', '--accountId', 'child-a'],
+  [...call, '--preview=typo'],
+  [...call, '--preview=', '--code', 'curl'],
+  [...call, '--preview', '--preview=false'],
+  [...transfer, '--idempotency-key'],
+  [...transfer, '--idempotencyKey=   '],
+  [...transfer, '--idempotency-key=one', '--idempotencyKey=two'],
+]) {
+  test(`rejects ${args.join(' ')} before sending a request`, async () => {
+    const result = await runCommand(args, () => Response.json({ success: true }));
+    expect(result.requests).toEqual([]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(JSON.parse(result.stderr).error).toMatch(/account|preview|idempotency/i);
+    expect(result.stderr).not.toContain('child-a');
+  });
+}
+
+test('preserves an explicitly supplied idempotency key even when it looks like a boolean', async () => {
+  const result = await runCommand([...transfer, '--idempotency-key=true'], async request =>
+    Response.json(await request.json()));
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ amount: 1, idempotencyKey: 'true' });
+});
 
 const cases = [
   { args: ['provider', 'submit', 'svc', '--revision', 'rev'], permission: 'service:publish',

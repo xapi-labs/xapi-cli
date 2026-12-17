@@ -1,5 +1,6 @@
 import { WORKER_CLASS_IDENTIFIER } from './workers-binding-validation.ts';
-import { existsSync, realpathSync, readFileSync, statSync } from "fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, realpathSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, parse, relative, resolve } from "path";
 import { z } from "zod";
 
@@ -381,6 +382,12 @@ export function loadWorkerProject(
   startDir = process.cwd(),
   explicitPath?: string,
 ): LoadedWorkerProject {
+  return readWorkerProject(startDir, explicitPath).project;
+}
+
+// Keep the exact bytes used for parsing. Reading them again could pair a stale
+// project with a newer version and allow an edit to overwrite that version.
+export function readWorkerProject(startDir = process.cwd(), explicitPath?: string) {
   const configPath = findWorkerProjectConfig(startDir, explicitPath);
   const text = readFileSync(configPath, "utf8");
   if (Buffer.byteLength(text, "utf8") > MAX_CONFIG_BYTES) {
@@ -413,7 +420,42 @@ export function loadWorkerProject(
     );
   }
   assertWorkerContainerBindings(parsed.data);
-  return { configPath, rootDir: dirname(configPath), config: parsed.data };
+  return { project: { configPath, rootDir: dirname(configPath), config: parsed.data }, content: text };
+}
+
+// Only synchronous filesystem operations belong in this critical section.
+// All CLI writers for the same project compare and publish under one lock.
+export function withWorkerConfigLock(path: string, expected: string | undefined, update?: () => void) {
+  const lock = path + ".lock";
+  try {
+    mkdirSync(lock, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    throw new WorkerProjectConfigError("worker_project_config_busy",
+      `Worker config is busy. Check ${lock} if a writer crashed. Review the project before retrying.`);
+  }
+  try {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat ? !stat.isFile() || readFileSync(path, "utf8") !== expected : expected !== undefined) {
+      throw new WorkerProjectConfigError("worker_project_config_changed",
+        "Project JSON changed concurrently. Review the current configuration before retrying.");
+    }
+    update?.();
+  } finally {
+    rmdirSync(lock);
+  }
+}
+
+// Called inside withWorkerConfigLock. Readers see either complete version.
+export function replaceWorkerConfig(path: string, content: string) {
+  const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    const mode = statSync(path, { throwIfNoEntry: false })?.mode ?? 0o666;
+    writeFileSync(temporary, content, { flag: "wx", mode: mode & 0o777 });
+    renameSync(temporary, path);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
 }
 
 export function resolveWorkerProjectPath(

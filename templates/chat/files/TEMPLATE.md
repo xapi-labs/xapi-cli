@@ -28,18 +28,41 @@ this does not imply a restriction to AI-only services. Production has no default
 daily limit. Choose a production budget before promotion.
 Explicit `--preview-budget USD|none` overrides the new-project default.
 
+Use the same verified CLI build that initialized this project. For a named
+profile, set `DEPLOY_PROFILE` in your shell to the name used at init. Unset
+`XAPI_KEY` and `XAPI_API_KEY` first. Run `npx xapi-to profile show --profile "$DEPLOY_PROFILE"`
+and verify the name, source and fingerprint before deploying. Keep the
+selector in every command, including Secret setup. Never save the key or
+your local profile name in this project. For intentional single-key use
+only, omit `--profile "$DEPLOY_PROFILE"` after verifying `npx xapi-to config show`.
+
+Standalone Action examples from `get --code` or `call --code` need a private
+`XAPI_KEY` in a separate process with `XAPI_PROFILE` unset. Keep deployment
+credentials out of Worker source and public variables. A profile-bound example
+checks the key fingerprint before sending a request. Regenerate it after rotation.
+
+Use separate project copies for parallel builds. If a Worker build is busy,
+wait and rerun the plan with the same profile. Do not run external builds in
+this directory at the same time. A read-only project root needs writable
+build outputs and temporary storage for the shared lock.
+Use the same CLI version across agents and leave the active build lock in place.
+
+If another agent edits this project, review
+xapi.worker.json before retrying a conflict. If creation returned a workerId, verify
+it with the same profile and reconcile the project link. Do not create another Worker.
+
 Load APP_TOKEN and MODEL_KEY into your secure environment without printing them,
 then create/link the project once:
 
 ```bash
 node --version
 npm install
-npx xapi-to workers create --config xapi.worker.json
+npx xapi-to workers create --profile "$DEPLOY_PROFILE" --config xapi.worker.json
 # Use the returned Worker ID below.
-npx xapi-to workers secrets set <worker-id> APP_TOKEN --env preview --from-env APP_TOKEN
-npx xapi-to workers secrets set <worker-id> MODEL_KEY --env preview --from-env MODEL_KEY
-npx xapi-to workers plan --env preview
-npx xapi-to workers push --env preview
+npx xapi-to workers secrets set --profile "$DEPLOY_PROFILE" <worker-id> APP_TOKEN --env preview --from-env APP_TOKEN
+npx xapi-to workers secrets set --profile "$DEPLOY_PROFILE" <worker-id> MODEL_KEY --env preview --from-env MODEL_KEY
+npx xapi-to workers plan --profile "$DEPLOY_PROFILE" --env preview
+npx xapi-to workers push --profile "$DEPLOY_PROFILE" --env preview
 ```
 
 Check /health, then send a small message with APP_TOKEN to verify the business
