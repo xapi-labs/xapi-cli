@@ -278,7 +278,8 @@ AUTHORIZATION
   API keys need workers:read for reads and workers:write for mutations.
   D1/R2 exports need workers:write, or workers:read plus workers:data:read.
   workers:write includes export because a deployed Worker can read its bindings.
-  XAPI_KEY overrides XAPI_API_KEY and ~/.xapi/config.json.
+  XAPI_KEY overrides XAPI_API_KEY, the default profile and ~/.xapi/config.json.
+  Unset both key variables before using --profile <name> or XAPI_PROFILE.
 
 EXAMPLES
   xapi-to workers templates

@@ -726,6 +726,8 @@ describe('action commands', () => {
     it('actionCall --help prints help and exits', async () => {
       await expect(actionCall([], { help: 'true' })).rejects.toThrow('process.exit');
       expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('xapi-to call'));
+      expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('actualCostUsd'));
+      expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('zero cost does not prove a preview'));
       expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('--input'));
       expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('CODE TARGETS'));
       expect(exitSpy).toHaveBeenCalledWith(0);
@@ -772,6 +774,17 @@ describe('--preview flag on the wire', () => {
   afterEach(async () => {
     fetchSpy.mockRestore(); cfgSpy.mockRestore(); outputSpy.mockRestore(); writeSpy.mockRestore();
     await rm(dir, { recursive: true, force: true });
+  });
+
+  it('uses the same explicit boolean values for discovery and execution', async () => {
+    for (const preview of ['true', '1', 'yes', 'false', '0', 'no']) {
+      requests.length = 0;
+      const enabled = ['true', '1', 'yes'].includes(preview);
+      await actionList([], { preview });
+      await actionCall(['svc.op'], { input: '{}', preview });
+      expect(requests[0].url.searchParams.get('include_preview')).toBe(enabled ? 'true' : null);
+      expect(requests[1].body.include_preview).toBe(enabled ? true : undefined);
+    }
   });
 
   for (const [name, run] of [

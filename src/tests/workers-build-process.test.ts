@@ -38,8 +38,9 @@ async function fixture(mode: "normal" | "stubborn" | "pipes", timeoutMs: number)
     const {writeFileSync} = require('node:fs');
     ${mode !== "normal" ? "process.on('SIGTERM', () => {});" : ""}
     writeFileSync('child.pid', String(process.pid));
+    if (process.env.XAPI_WORKER_BUILD !== '1') process.exit(1);
     console.log('build-child-stdout'); console.error('build-child-stderr');
-    writeFileSync('environment.json', JSON.stringify({safe:process.env.BUILD_FIXTURE_SAFE, leaked:['XAPI_KEY','BUILD_API_KEY','BUILD_TOKEN','BUILD_SECRET','BUILD_PASSWORD','BUILD_CREDENTIAL'].some(name => process.env[name] !== undefined)}));
+    writeFileSync('environment.json', JSON.stringify({safe:process.env.BUILD_FIXTURE_SAFE, leaked:['XAPI_KEY','XAPI_PROFILE','BUILD_API_KEY','BUILD_TOKEN','BUILD_SECRET','BUILD_PASSWORD','BUILD_CREDENTIAL'].some(name => process.env[name] !== undefined)}));
     ${mode === "normal" ? "writeFileSync('worker.mjs', 'export default {}');" : "setTimeout(() => {writeFileSync('late-output', 'must not happen'); console.log('late-stdout'); console.error('late-stderr');}, 4000); setInterval(() => {}, 1000);"}
   `);
   writeFileSync(join(root, "runner.ts"), `
@@ -50,7 +51,7 @@ async function fixture(mode: "normal" | "stubborn" | "pipes", timeoutMs: number)
   await build({ entryPoints: [join(root, "runner.ts")], outfile: join(root, "runner.js"), bundle: true, packages: "external", platform: "node", format: "esm" });
   let output = "";
   const cli = spawn("node", [join(root, "runner.js")], { stdio: ["ignore", "pipe", "pipe"], env: {
-    ...process.env, BUILD_FIXTURE_SAFE: "visible", XAPI_KEY: "test-only", BUILD_API_KEY: "test-only",
+    ...process.env, BUILD_FIXTURE_SAFE: "visible", XAPI_KEY: "test-only", XAPI_PROFILE: "fixture", BUILD_API_KEY: "test-only",
     BUILD_TOKEN: "test-only", BUILD_SECRET: "test-only", BUILD_PASSWORD: "test-only", BUILD_CREDENTIAL: "test-only",
   } });
   cli.stdout!.on("data", data => output += data);

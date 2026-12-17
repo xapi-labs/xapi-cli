@@ -1,3 +1,4 @@
+import { workerCli } from "./workers-follow-up.ts";
 import {
   existsSync,
   lstatSync,
@@ -8,6 +9,8 @@ import {
 import { basename, dirname, join } from "node:path";
 import {
   WORKER_PROJECT_SCHEMA_URL,
+  withWorkerConfigLock,
+  replaceWorkerConfig,
   type WorkerProjectConfig,
   WorkerProjectConfigError,
   workerProjectConfigSchema,
@@ -270,7 +273,7 @@ export function initExistingFrameworkProject(
     });
     if (!imported.wrote) throw new WorkerProjectConfigError(
       "worker_init_native_import_required",
-      `Review the existing native configuration with xapi workers init --from-wrangler ${nativeWrangler}; ${imported.report.entries.filter(entry => entry.category === "UNSUPPORTED").map(entry => `${entry.path}: ${entry.message}`).join("; ")}`,
+      `Review the existing native configuration with ${workerCli("init")} --from-wrangler ${nativeWrangler}; ${imported.report.entries.filter(entry => entry.category === "UNSUPPORTED").map(entry => `${entry.path}: ${entry.message}`).join("; ")}`,
     );
     return {
       framework: "worker",
@@ -372,11 +375,13 @@ export function initExistingFrameworkProject(
   };
   const gitignore = appendGitignore(options.rootDir);
 
-  writeFileSync(join(options.rootDir, ".gitignore"), gitignore, "utf8");
-  writeFileSync(wranglerPath, `${JSON.stringify(wrangler, null, 2)}\n`, "utf8");
-  writeFileSync(configPath, `${JSON.stringify(parsed.data, null, 2)}\n`, "utf8");
-  mkdirSync(dirname(workerPath), { recursive: true });
-  writeFileSync(workerPath, STATIC_APPLICATION_WORKER_SOURCE, { encoding: "utf8", flag: "wx" });
+  withWorkerConfigLock(configPath, undefined, () => {
+    writeFileSync(join(options.rootDir, ".gitignore"), gitignore, "utf8");
+    writeFileSync(wranglerPath, `${JSON.stringify(wrangler, null, 2)}\n`, "utf8");
+    mkdirSync(dirname(workerPath), { recursive: true });
+    writeFileSync(workerPath, STATIC_APPLICATION_WORKER_SOURCE, { encoding: "utf8", flag: "wx" });
+    replaceWorkerConfig(configPath, JSON.stringify(parsed.data, null, 2) + "\n");
+  });
 
   return {
     framework,
@@ -390,8 +395,8 @@ export function initExistingFrameworkProject(
     nextSteps: [
       manager.install,
       `${manager.command} run build`,
-      "xapi workers plan --env preview",
-      "xapi workers push --env preview",
+      `${workerCli("plan")} --env preview`,
+      `${workerCli("push")} --env preview`,
     ],
   };
 }

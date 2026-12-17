@@ -1,5 +1,11 @@
 # Deployment and CI
 
+Agents sharing a directory also share `xapi.worker.json`. Coordinate edits
+or use separate project copies for different Worker links. On a busy or
+changed configuration, inspect the current file before retrying. If the
+server already created a Worker, verify its returned ID under the original
+profile and reconcile the local link. Do not create another Worker.
+
 ### Wrangler environments and public variables
 
 When `env.preview` or `env.production` exists, its bindings, `vars`, and required

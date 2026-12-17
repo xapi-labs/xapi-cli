@@ -31,6 +31,30 @@ const roots: string[] = [];
 const workerId = "22222222-2222-4222-8222-222222222222";
 const originalXapiKey = process.env.XAPI_KEY;
 
+test("overlapping creates preserve the winning link and return the other ID for recovery", async () => {
+  const cwd = fixture();
+  const options = { cwd, configPath: "xapi.worker.json", clientOptions: { apiHost: "localhost:3003", apiKey: "test-key" } };
+  const remote = fakePlatform();
+  const pending = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const otherId = "11111111-1111-4111-8111-111111111111";
+  const first = createLinkedWorkerProject({ ...options, client: {
+    ...remote.client,
+    createWorker: async () => {
+      pending.resolve();
+      await release.promise;
+      return { id: otherId };
+    },
+  } });
+  await pending.promise;
+  try {
+    const winner = await createLinkedWorkerProject({ ...options, client: remote.client });
+    expect(winner.id).toBe(workerId);
+  } finally { release.resolve(); }
+  await expect(first).rejects.toMatchObject({ recovery: { workerId: otherId } });
+  expect(loadWorkerProject(cwd).config.workerId).toBe(workerId);
+});
+
 test("create --config links a fresh Secret project without a build, resources, upload or deploy; replays reuse the ID", async () => {
   const root = fixture({ secrets: ["MODEL_KEY"] });
   const platform = fakePlatform();

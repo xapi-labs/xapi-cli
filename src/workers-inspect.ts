@@ -1,3 +1,4 @@
+import { workerCli } from "./workers-follow-up.ts";
 import type { WorkersClientOptions } from "./workers-client.ts";
 import * as workersClient from "./workers-client.ts";
 
@@ -298,9 +299,9 @@ export async function inspectWorker(options: {
     billing,
     diagnostics,
     nextSteps: [
-      `xapi workers plan --env ${options.environment}`,
-      `xapi workers logs ${options.workerId} --env ${options.environment} --since 10m`,
-      `xapi workers billing overview ${options.workerId} --env ${options.environment}`,
+      `${workerCli("plan")} --env ${options.environment}`,
+      `${workerCli("logs")} ${options.workerId} --env ${options.environment} --since 10m`,
+      `${workerCli("billing overview")} ${options.workerId} --env ${options.environment}`,
     ],
   };
 }

@@ -10,7 +10,7 @@ import {
   removeProjectResource,
   updateProjectResource,
 } from "../workers-project-resources.ts";
-import { loadWorkerProject } from "../workers-project.ts";
+import { loadWorkerProject, withWorkerConfigLock } from "../workers-project.ts";
 
 const roots: string[] = [];
 
@@ -24,6 +24,18 @@ function project(): string {
   roots.push(parent);
   return initWorkerProject({ cwd: parent, target: "demo" }).rootDir;
 }
+
+test("resource edits reject busy and stale snapshots and release the lock on failure", () => {
+  const cwd = project();
+  const path = join(cwd, "xapi.worker.json");
+  const original = readFileSync(path, "utf8");
+  const edit = () => addProjectResource({ cwd, environments: ["preview"], resource: { bindingName: "DB", type: "d1_database" } });
+  expect(() => withWorkerConfigLock(path, original, edit)).toThrow("busy");
+  expect(readFileSync(path, "utf8")).toBe(original);
+  expect(edit().changed).toBe(true);
+  expect(() => withWorkerConfigLock(path, original, () => { throw new Error("unexpected write"); })).toThrow("changed concurrently");
+  expect(loadWorkerProject(cwd).config.environments.preview.resources[0].bindingName).toBe("DB");
+});
 
 function linkedProject(): string {
   const root = project();
@@ -404,7 +416,7 @@ describe("project resource declarations", () => {
         addProjectResource({ cwd: root, environments: ["preview"], resource: { bindingName: "LOCAL", type: "kv_namespace" } });
         return [{ bindingName: "REMOTE", type: "R2_BUCKET", status: "ACTIVE" }];
       },
-    } })).rejects.toThrow("JSON changed during pull");
+    } })).rejects.toThrow("JSON changed concurrently");
     expect(loadWorkerProject(root).config.environments.preview.resources.map(r => r.bindingName)).toEqual(["LOCAL"]);
   });
 
