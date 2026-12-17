@@ -33,7 +33,8 @@ const configEnvironmentProxyEnabled = (() => {
     // Node treats underscores and dashes alike in option names, not values.
     const rawName = option.split('=', 1)[0];
     const name = rawName.replace(/_/g, '-');
-    if (name === '--experimental-config-file') {
+    // Node 24.23+ also rewrites --experimental-default-config-file to --config-file=node.config.json.
+    if (name === '--config-file' || name === '--experimental-config-file') {
       path = separator !== -1 ? option.slice(separator + 1) : process.execArgv[index + 1] || 'node.config.json';
       aliasedConfigFlag = rawName !== name;
     } else if (name === '--experimental-default-config-file' && !path) {
