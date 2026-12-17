@@ -850,6 +850,8 @@ After an uncertain interruption, use the recovery commands from stderr
 with the same verified CLI. Retain the original `--profile`, `--host` and
 `--provider` when present. Without a recorded instance ID, use the supplied
 history command and reconcile against the original request before retrying.
+If a snapshot response is lost, run the supplied inspection command under
+the same profile and keep the original idempotency key for any retry.
 If you have to reconstruct the commands, check the original key fingerprint
 and routing first. For example, with the original profile and gateway
 exported in the shell, use the following checks.
