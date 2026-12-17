@@ -8,13 +8,123 @@ import {
 } from "node:fs";
 import { relative, resolve } from "node:path";
 import { z } from "zod";
-import { HttpError, RequestTimeoutError } from "./client.ts";
+import {
+  HttpError,
+  RequestTimeoutError,
+  backoffDelayMs,
+  isRetryableRequestError,
+} from "./client.ts";
 import {
   type LoadedWorkerProject,
   resolveWorkerProjectPath,
 } from "./workers-project.ts";
 import { readWranglerEventConfig } from "./workers-wrangler-import.ts";
 import type { WorkersClientOptions } from "./workers-client.ts";
+
+/** Cloudflare D1 enforces a 100 KB limit on each individual SQL statement. */
+export const MAX_D1_SQL_STATEMENT_BYTES = 100 * 1024;
+
+/** Split a SQLite migration script into non-empty statements while respecting
+ * quoted literals/identifiers, line/block comments, and CREATE TRIGGER BEGIN...END blocks. */
+export function splitSqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let start = 0;
+  let i = 0;
+  const len = sql.length;
+  let inTriggerHeader = false;
+  let triggerBlockDepth = 0;
+  let hasNonCommentToken = false;
+  const words: string[] = [];
+
+  const pushStatement = (end: number) => {
+    const trimmed = sql.slice(start, end).trim();
+    if (trimmed && hasNonCommentToken) statements.push(trimmed);
+    start = end + 1;
+    inTriggerHeader = false;
+    triggerBlockDepth = 0;
+    hasNonCommentToken = false;
+    words.length = 0;
+  };
+
+  while (i < len) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    // Line comment: -- ...\n
+    if (ch === "-" && next === "-") {
+      i += 2;
+      while (i < len && sql[i] !== "\n") i++;
+      continue;
+    }
+    // Block comment: /* ... */
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < len && !(sql[i] === "*" && sql[i + 1] === "/")) i++;
+      i = i < len ? i + 2 : len;
+      continue;
+    }
+    // Single-quoted string or double/backtick-quoted identifier
+    if (ch === "'" || ch === '"' || ch === "`") {
+      hasNonCommentToken = true;
+      const quote = ch;
+      i++;
+      while (i < len) {
+        if (sql[i] === quote) {
+          if (sql[i + 1] === quote) {
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    // SQLite bracketed identifier [...]
+    if (ch === "[") {
+      hasNonCommentToken = true;
+      i++;
+      while (i < len && sql[i] !== "]") i++;
+      if (i < len) i++;
+      continue;
+    }
+    // Word token (track CREATE [TEMP|TEMPORARY] TRIGGER ... BEGIN ... END and nested CASE ... END)
+    if (/[A-Za-z_]/.test(ch)) {
+      hasNonCommentToken = true;
+      const wordStart = i;
+      i++;
+      while (i < len && /[A-Za-z0-9_$]/.test(sql[i])) i++;
+      const upper = sql.slice(wordStart, i).toUpperCase();
+      if (words.length < 4) words.push(upper);
+      if (
+        !inTriggerHeader &&
+        triggerBlockDepth === 0 &&
+        words[0] === "CREATE" &&
+        (words[1] === "TRIGGER" ||
+          ((words[1] === "TEMP" || words[1] === "TEMPORARY") &&
+            words[2] === "TRIGGER"))
+      ) {
+        inTriggerHeader = true;
+      } else if (inTriggerHeader && upper === "BEGIN") {
+        inTriggerHeader = false;
+        triggerBlockDepth = 1;
+      } else if (triggerBlockDepth > 0) {
+        if (upper === "CASE") triggerBlockDepth++;
+        else if (upper === "END") triggerBlockDepth--;
+      }
+      continue;
+    }
+    if (ch === ";" && triggerBlockDepth === 0) {
+      pushStatement(i);
+      i++;
+      continue;
+    }
+    if (!/\s/.test(ch)) hasNonCommentToken = true;
+    i++;
+  }
+  pushStatement(len);
+  return statements;
+}
 
 /** Parse SQL only for an explicit D1 command, never as part of Worker publication. */
 export function planD1Migrations(
@@ -45,6 +155,8 @@ export function planD1Migrations(
     name: string;
     sql: string;
     sha256: string;
+    sizeBytes: number;
+    statementCount: number;
   }> = [];
   for (const database of databases) {
     if (database.migrations_pattern !== undefined)
@@ -90,19 +202,43 @@ export function planD1Migrations(
         throw new Error(`Migration is not a file: ${name}`);
       const sql = readFileSync(file, "utf8");
       if (!sql.trim()) throw new Error(`Empty D1 migration: ${name}`);
+      const statements = splitSqlStatements(sql);
+      if (!statements.length) throw new Error(`Empty D1 migration: ${name}`);
+      for (const [index, statement] of statements.entries()) {
+        const statementBytes = Buffer.byteLength(statement, "utf8");
+        if (statementBytes > MAX_D1_SQL_STATEMENT_BYTES) {
+          throw new Error(
+            `D1 migration ${name} statement #${index + 1} is ${statementBytes} bytes, exceeding Cloudflare D1's 100 KB (${MAX_D1_SQL_STATEMENT_BYTES} bytes) per-statement limit; split it into smaller statements before applying`,
+          );
+        }
+      }
       migrations.push({
         bindingName: String(database.binding),
         table,
         name,
         sql,
         sha256: createHash("sha256").update(sql).digest("hex"),
+        sizeBytes: Buffer.byteLength(sql, "utf8"),
+        statementCount: statements.length,
       });
     }
   }
   return { environment, bindingName, migrations };
 }
 
-export type D1MigrationPlan = ReturnType<typeof planD1Migrations>;
+export type D1MigrationPlan = {
+  environment: "preview" | "production";
+  bindingName: string;
+  migrations: Array<{
+    bindingName: string;
+    table: string;
+    name: string;
+    sql: string;
+    sha256: string;
+    sizeBytes?: number;
+    statementCount?: number;
+  }>;
+};
 export function publicD1MigrationPlan(plan: D1MigrationPlan) {
   return {
     ...plan,
@@ -125,6 +261,76 @@ export interface D1MigrationClient {
     resourceId: string,
     input: Record<string, unknown>,
   ): Promise<unknown>;
+  /** Optional: older backends lack it, and every file is then sent as before. */
+  listWorkerD1Migrations?(
+    options: WorkersClientOptions,
+    id: string,
+    environment: string,
+    resourceId: string,
+    table: string,
+  ): Promise<unknown>;
+}
+
+/** Another write on this database, or an earlier attempt of this file, is still running. */
+const WAITABLE_CONFLICTS = ["worker_control_operation_pending", "d1_migration_result_pending"];
+const TRANSIENT_RETRIES = 3;
+const CONFLICT_WAIT_MS = 120_000;
+
+function conflictCode(error: unknown) {
+  if (!(error instanceof HttpError) || error.status !== 409) return undefined;
+  const body = error.responseBody as { code?: unknown; message?: { code?: unknown } } | undefined;
+  const code = body?.code ?? body?.message?.code;
+  return typeof code === "string" ? code : WAITABLE_CONFLICTS.find((item) => error.message.includes(item));
+}
+
+/** The backend never replays SQL whose result is uncertain, so a resend is safe:
+ * it reads the remote ledger first and answers ALREADY_APPLIED or a pending conflict. */
+async function sendMigration(send: () => Promise<unknown>) {
+  const deadline = Date.now() + CONFLICT_WAIT_MS;
+  let transientRetries = 0;
+  let conflictWaits = 0;
+  for (;;) {
+    try {
+      return { result: await send(), retries: transientRetries + conflictWaits };
+    } catch (error) {
+      const waiting = WAITABLE_CONFLICTS.includes(conflictCode(error) ?? "");
+      const transient = !waiting && isRetryableRequestError(error) && transientRetries < TRANSIENT_RETRIES;
+      if ((!waiting && !transient) || Date.now() >= deadline) throw error;
+      const retryAfter = error instanceof HttpError ? error.retryAfterMs : undefined;
+      const delayMs = waiting
+        ? Math.min(5_000, backoffDelayMs(Math.min(conflictWaits + 1, 4), retryAfter))
+        : backoffDelayMs(Math.min(transientRetries, 4), retryAfter);
+      if (waiting) conflictWaits++;
+      else transientRetries++;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
+async function remoteLedger(
+  api: D1MigrationClient,
+  options: WorkersClientOptions,
+  workerId: string,
+  environment: string,
+  resourceId: string,
+  table: string,
+) {
+  if (!api.listWorkerD1Migrations) return undefined;
+  try {
+    const body: any = await api.listWorkerD1Migrations(options, workerId, environment, resourceId, table);
+    const applied = Array.isArray(body?.applied) ? body.applied : undefined;
+    if (!applied) return undefined;
+    return {
+      applied: new Map<string, string | null>(applied
+        .filter((row: any) => typeof row?.name === "string")
+        .map((row: any) => [row.name, typeof row.sha256 === "string" ? row.sha256 : null])),
+      unsettled: new Set<string>(Array.isArray(body.unsettled) ? body.unsettled.map(String) : []),
+    };
+  } catch (error) {
+    // An older backend has no listing route: fall back to sending each file.
+    if (error instanceof HttpError && [404, 405].includes(error.status)) return undefined;
+    throw error;
+  }
 }
 
 export class D1MigrationError extends Error {
@@ -181,26 +387,44 @@ export async function applyD1Migrations(
       throw new Error(
         `Exactly one ACTIVE D1 binding ${plan.bindingName} is required in ${plan.environment}; inspect workers resources list and reuse the existing resource if present`,
       );
+    const ledgers = new Map<string, Awaited<ReturnType<typeof remoteLedger>>>();
+    for (const table of new Set(plan.migrations.map((migration) => migration.table)))
+      ledgers.set(table, await remoteLedger(api, options, workerId, plan.environment, matches[0].id, table));
+    let skipped = 0;
     for (const migration of plan.migrations) {
       failedMigration = migration.name;
-      const result: any = await api.applyWorkerD1Migration(
-        options,
-        workerId,
-        plan.environment,
-        matches[0].id,
-        { table: migration.table, name: migration.name, sql: migration.sql },
+      const ledger = ledgers.get(migration.table);
+      const recorded = ledger?.applied.get(migration.name);
+      // Skip only what the backend would answer ALREADY_APPLIED for without work:
+      // same hash, or a Wrangler row without one. Changed files and open attempts still go.
+      if (ledger && recorded !== undefined && !ledger.unsettled.has(migration.name) &&
+          (recorded === null || recorded === migration.sha256)) {
+        completed.push({ name: migration.name, status: "ALREADY_APPLIED", sha256: recorded, remote: true });
+        skipped++;
+        continue;
+      }
+      const { result, retries }: { result: any; retries: number } = await sendMigration(() =>
+        api.applyWorkerD1Migration(
+          options,
+          workerId,
+          plan.environment,
+          matches[0].id,
+          { table: migration.table, name: migration.name, sql: migration.sql },
+        ),
       );
       if (
         !["APPLIED", "ALREADY_APPLIED"].includes(result?.status) ||
         result.remote !== true
       )
         throw new Error(`Remote migration receipt missing: ${migration.name}`);
-      completed.push(result);
+      completed.push(retries ? { ...result, retries } : result);
     }
     return {
       workerId,
       environment: plan.environment,
       bindingName: plan.bindingName,
+      remoteLedger: [...ledgers.values()].every(Boolean) ? "CHECKED" : "UNAVAILABLE",
+      skipped,
       completed,
     };
   } catch (error) {

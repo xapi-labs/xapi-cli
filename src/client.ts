@@ -228,7 +228,7 @@ function transferIdleTimeoutMs(): number {
 }
 
 /** Exponential backoff with half-jitter, honoring a server Retry-After when present. */
-function backoffDelayMs(attempt: number, retryAfterMs?: number): number {
+export function backoffDelayMs(attempt: number, retryAfterMs?: number): number {
   if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs >= 0) {
     return Math.min(retryAfterMs, RETRY_MAX_DELAY_MS);
   }
