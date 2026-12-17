@@ -783,6 +783,48 @@ export function applyWorkerD1Migration(options: WorkersClientOptions, id: string
   }, 90_000, 0);
 }
 
+export function getWorkerD1TimeTravelBookmark(
+  options: WorkersClientOptions,
+  id: string,
+  environment: string,
+  resourceId: string,
+  timestamp?: string,
+) {
+  const query = timestamp ? `?timestamp=${encodeURIComponent(timestamp)}` : '';
+  return request<unknown>(
+    url(
+      options,
+      `/${encodeURIComponent(id)}/environments/${encodeURIComponent(environment)}/resources/${encodeURIComponent(resourceId)}/d1/time-travel/bookmark${query}`,
+    ),
+    { headers: headers(options) },
+    30_000,
+    2,
+  );
+}
+
+/** D1 Time Travel restore overwrites data in place; never automatically replay. */
+export function restoreWorkerD1TimeTravel(
+  options: WorkersClientOptions,
+  id: string,
+  environment: string,
+  resourceId: string,
+  input: { bookmark?: string; timestamp?: string; confirm: true },
+) {
+  return request<unknown>(
+    url(
+      options,
+      `/${encodeURIComponent(id)}/environments/${encodeURIComponent(environment)}/resources/${encodeURIComponent(resourceId)}/d1/time-travel/restore`,
+    ),
+    {
+      method: 'POST',
+      headers: headers(options, true),
+      body: JSON.stringify(input),
+    },
+    120_000,
+    0,
+  );
+}
+
 /** Data export POSTs are deliberately never replayed, including descriptor requests. */
 export function workerDataExportRequest(options: WorkersClientOptions, id: string, environment: string,
   resourceId: string, path: string, body?: Record<string, unknown>, timeoutMs = 30_000) {

@@ -1004,3 +1004,23 @@ progress. Read [the export workflow](../../xapi-workers/references/resources.md#
 for manifests and recovery. Local key safety does not establish native CF key
 support. Imports are outside this feature; optional Container scripts/bridges are
 not required. Export completion does not establish migration completion.
+
+### D1 Time Travel (point-in-time restore)
+
+For production-version managed D1 databases, inspect bookmarks with
+`xapi workers d1 time-travel info [worker-id] --env preview|production --binding DB [--timestamp ISO|UNIX]`
+(`workers:read`) and restore with
+`xapi workers d1 time-travel restore [worker-id] --env preview|production --binding DB (--bookmark BM | --timestamp ISO|UNIX) [--yes]`
+(`workers:write`). When `workers d1 migrations apply` has pending SQL files, it
+captures a pre-migration bookmark before the first pending file and includes a
+ready-to-run `restoreCommand` in both success and failure receipts (no bookmark
+request is made when all files are already applied, and older backends returning
+404 degrade cleanly).
+
+Restore overwrites the D1 database in place, cancels in-flight queries, retains
+at most 30 days of history, does **not** roll back Worker code or Secrets, cannot
+recover a deleted D1 resource, and is mutually exclusive with active D1
+migrations and `PENDING` D1 data exports. Record the returned `previousBookmark`
+and `undoCommand` so a restore can itself be reverted, and recheck
+`xapi workers d1 migrations plan` afterward. See
+[D1 Time Travel](../../xapi-workers/references/resources.md#d1-time-travel-point-in-time-restore).
