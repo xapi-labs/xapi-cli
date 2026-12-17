@@ -491,9 +491,11 @@ xapi workers rollback --env production --deployment <deployment-id>
 ```
 
 Rollback restores the selected code Artifact, compatibility settings, and Container configuration. A historical deployment can use the same Artifact with a different Container configuration.
-It does **not** restore or migrate KV, D1, R2, Durable Objects, Queues, Workflows,
-schedule state, or Secret values. Inspect application data compatibility before
+It does **not** restore or migrate KV, D1, R2, Durable Objects, Queues, Queue Consumers, Workflows,
+schedule state, or Secret values. Rollback passes `expectedActiveDeploymentId` so a concurrent release rejects a stale plan (`409`), and reconciles uncertain `5xx`/transport failures by idempotency key without replaying. Inspect application data compatibility before
 confirming production rollback.
+
+When applying bulk Secrets (`workers secrets apply <worker-id> --env ENV --env-file .env [--delete NAME]`), the CLI first reads live Secret names and shows a value-free ADD / UPDATE / DELETE plan (use `--dry-run` to inspect with zero writes; non-interactive/CI runs require `--yes`).
 
 For CI, provide a least-privilege key scoped to the selected Worker and keep
 both host and key explicit. This example uses a direct key and requires

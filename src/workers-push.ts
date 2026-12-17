@@ -225,7 +225,7 @@ function stableKey(...parts: string[]): string {
  * The server may have committed the write before returning an internal error;
  * a read determines whether the same key should be reused safely.
  */
-function shouldReconcileWrite(error: unknown): boolean {
+export function shouldReconcileWrite(error: unknown): boolean {
   return (
     isRetryableRequestError(error) ||
     (error instanceof HttpError && error.status >= 500)
@@ -354,6 +354,25 @@ async function ensureWorker(
   return { worker: created, id, created: true };
 }
 
+async function readPriorWorkerIds(
+  project: LoadedWorkerProject,
+  api: Pick<PushClient, "listWorkers">,
+  clientOptions: WorkersClientOptions,
+): Promise<Set<string> | null | undefined> {
+  if (project.config.workerId) return undefined;
+  try {
+    return new Set(
+      records(await api.listWorkers(clientOptions), "Workers list").map(
+        (worker) => validateWorkerId(worker.id),
+      ),
+    );
+  } catch {
+    // Listing is not a prerequisite for a successful create. Without a
+    // baseline, an uncertain result must not adopt another existing Worker.
+    return null;
+  }
+}
+
 /** Create/link the project record only; no build, resource provisioning or publish. */
 export async function createLinkedWorkerProject(options: {
   cwd?: string;
@@ -363,16 +382,7 @@ export async function createLinkedWorkerProject(options: {
 }): Promise<UnknownRecord> {
   const { project, content } = readWorkerProject(options.cwd, options.configPath);
   const api = options.client || workersClient;
-  let priorWorkerIds: Set<string> | null = null;
-  if (!project.config.workerId) {
-    try {
-      priorWorkerIds = new Set(records(await api.listWorkers(options.clientOptions), "Workers list")
-        .map(worker => validateWorkerId(worker.id)));
-    } catch {
-      // Listing is not a prerequisite for a successful create. Without a
-      // baseline, an uncertain result must not adopt another existing Worker.
-    }
-  }
+  const priorWorkerIds = await readPriorWorkerIds(project, api, options.clientOptions);
   const result = await ensureWorker(project, content, api, options.clientOptions, priorWorkerIds);
   return {
     ...result.worker,
@@ -1117,11 +1127,17 @@ export async function pushWorkerProject(
       JSON.stringify(readWranglerDeploymentSettings(project, "preview")) !== JSON.stringify(compatibility))
     throw new WorkerPushError("Deployment configuration changed after plan; run push again to review the new plan", { remoteChangesApplied: false });
   try {
+    const priorWorkerIds = await readPriorWorkerIds(
+      project,
+      api,
+      options.clientOptions,
+    );
     workerState = await ensureWorker(
       project,
       initialConfig,
       api,
       options.clientOptions,
+      priorWorkerIds,
     );
   } catch (error) {
     if (error instanceof WorkerPushError) throw error;
