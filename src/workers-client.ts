@@ -104,11 +104,15 @@ function headers(options: WorkersClientOptions, json = false): HeadersInit {
 }
 
 function coordinatedWrite(
-  options: WorkersClientOptions, id: string, target: string, init: RequestInit,
+  options: WorkersClientOptions,
+  id: string,
+  target: string,
+  init: RequestInit,
+  retries = 0,
 ) {
   // Capture the body/key once: waiting never regenerates deployment identity.
   return withWorkerTargetWait(
-    () => request<unknown>(target, { ...init, signal: options.operationWait?.signal }, 60_000, 0),
+    () => request<unknown>(target, { ...init, signal: options.operationWait?.signal }, 60_000, retries),
     (operationId, timeoutMs) => request<unknown>(
       url(options, `/${encodeURIComponent(id)}/control-operations/${encodeURIComponent(operationId)}`),
       { headers: headers(options), signal: options.operationWait?.signal }, timeoutMs, 0,
@@ -169,18 +173,46 @@ export function getWorkerArtifact(options: WorkersClientOptions, id: string, art
   );
 }
 
+export function getWorkerDeployment(
+  options: WorkersClientOptions,
+  id: string,
+  deploymentId: string,
+) {
+  return request<unknown>(
+    url(
+      options,
+      `/${encodeURIComponent(id)}/deployments/${encodeURIComponent(deploymentId)}`,
+    ),
+    { headers: headers(options), signal: options.operationWait?.signal },
+    30_000,
+    2,
+  );
+}
+
 export function deployWorker(
   options: WorkersClientOptions,
   id: string,
   input: Record<string, unknown>,
 ) {
-  return coordinatedWrite(options, id,
+  // Narrowed W9: only retry on transient transport/408/429/502/503/504 when a
+  // stable idempotencyKey is present (request() never retries HTTP 500).
+  const retries =
+    typeof input.idempotencyKey === "string" && input.idempotencyKey.length > 0
+      ? 2
+      : 0;
+  return coordinatedWrite(
+    options,
+    id,
     url(options, `/${encodeURIComponent(id)}/deployments`),
     {
       method: "POST",
-      headers: headers(options, true),
+      headers: {
+        ...(headers(options, true) as Record<string, string>),
+        Prefer: "respond-async",
+      },
       body: JSON.stringify(input),
     },
+    retries,
   );
 }
 
@@ -190,16 +222,26 @@ export function rollbackWorker(
   environment: string,
   input: Record<string, unknown>,
 ) {
-  return coordinatedWrite(options, id,
+  const retries =
+    typeof input.idempotencyKey === "string" && input.idempotencyKey.length > 0
+      ? 2
+      : 0;
+  return coordinatedWrite(
+    options,
+    id,
     url(
       options,
       `/${encodeURIComponent(id)}/environments/${encodeURIComponent(environment)}/rollback`,
     ),
     {
       method: "POST",
-      headers: headers(options, true),
+      headers: {
+        ...(headers(options, true) as Record<string, string>),
+        Prefer: "respond-async",
+      },
       body: JSON.stringify(input),
     },
+    retries,
   );
 }
 
@@ -787,7 +829,7 @@ export function workerDataExportRequest(options: WorkersClientOptions, id: strin
 export function configureWorkerQueueConsumer(options: WorkersClientOptions, id: string, environment: string, resourceId: string, input: Record<string,unknown>) {
   return request<unknown>(url(options,`/${encodeURIComponent(id)}/environments/${encodeURIComponent(environment)}/resources/${encodeURIComponent(resourceId)}/queue-consumer`),{
     method:"PUT",headers:headers(options,true),body:JSON.stringify(input),
-  },60_000);
+  },60_000,2);
 }
 export function disableWorkerQueueConsumer(options: WorkersClientOptions, id: string, environment: string, resourceId: string) {
   return request<unknown>(url(options,`/${encodeURIComponent(id)}/environments/${encodeURIComponent(environment)}/resources/${encodeURIComponent(resourceId)}/queue-consumer`),{

@@ -35,6 +35,9 @@ import {
 } from "./workers-resource-state.ts";
 import { deploymentPrefix, deploymentKey, currentMatchingDeployment, safeDeploymentRetryKey, deploymentBindingResources } from "./workers-deployment-state.ts";
 import {
+  waitForWorkerDeployment,
+} from "./workers-deployment-wait.ts";
+import {
   inspectWorker,
   type WorkerInspection,
 } from "./workers-inspect.ts";
@@ -45,7 +48,6 @@ import {
 
 const WORKER_ID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const DEPLOYMENT_TIMEOUT_MS = 3 * 60_000;
 const HEALTH_ATTEMPTS = 10;
 const HEALTH_INTERVAL_MS = 1_000;
 const HEALTH_TIMEOUT_MS = 75_000;
@@ -58,6 +60,7 @@ type UnknownRecord = Record<string, unknown>;
 export interface DeploymentClient {
   recoverWorkerControlOperation?: typeof workersClient.recoverWorkerControlOperation;
   workerControlOperations?: typeof workersClient.workerControlOperations;
+  getWorkerDeployment?: typeof workersClient.getWorkerDeployment;
   listWorkerResources(options: WorkersClientOptions, id: string, environment: string): Promise<unknown>;
   listWorkerSecrets(options: WorkersClientOptions, id: string, environment: string): Promise<unknown>;
   getWorker(options: WorkersClientOptions, id: string): Promise<unknown>;
@@ -721,48 +724,19 @@ async function waitForActiveDeployment(
   deployment: UnknownRecord,
   idempotencyKey: string,
   sleep: (milliseconds: number) => Promise<void>,
+  onProgress?: (message: string) => void,
 ): Promise<UnknownRecord> {
-  const started = Date.now();
-  let current = deployment;
-  while (true) {
-    const status = text(current.status);
-    if (status === "ACTIVE") return current;
-    if (status === "FAILED") {
-      throw new WorkerPushError("Worker deployment failed", {
-        workerId,
-        deploymentId: text(current.id),
-        errorCode: text(current.errorCode),
-        errorMessage: text(current.errorMessage),
-      });
-    }
-    if (status !== "DEPLOYING") {
-      throw new WorkerPushError(
-        `Worker deployment returned status ${status || "UNKNOWN"}`,
-        {
-          workerId,
-          deploymentId: text(current.id),
-        },
-      );
-    }
-    if (Date.now() - started >= DEPLOYMENT_TIMEOUT_MS) {
-      throw new WorkerPushError(
-        "Timed out waiting for deployment to become ACTIVE",
-        {
-          workerId,
-          deploymentId: text(current.id),
-          recovery: `${workerCli("get")} ${workerId}`,
-        },
-      );
-    }
-    await sleep(1_000);
-    const reconciled = await deploymentFromWorker(
-      api,
-      options,
-      workerId,
-      idempotencyKey,
-    );
-    if (reconciled) current = reconciled;
-  }
+  return waitForWorkerDeployment({
+    api,
+    clientOptions: options,
+    workerId,
+    deployment,
+    idempotencyKey,
+    label: "deployment",
+    sleep,
+    onProgress,
+    createError: (message, recovery) => new WorkerPushError(message, recovery),
+  });
 }
 
 export async function ensureActiveDeployment(
@@ -778,6 +752,7 @@ export async function ensureActiveDeployment(
   expectedActiveDeploymentId?: string | null,
   retrySafeFailures = false,
   containerOverrides?: import("./workers-artifact.ts").WorkerContainerInput[],
+  onProgress?: (message: string) => void,
 ): Promise<{ deployment: UnknownRecord; idempotencyKey: string }> {
   const currentWorker = record(
     await api.getWorker(options, workerId),
@@ -894,6 +869,7 @@ export async function ensureActiveDeployment(
       deployment,
       idempotencyKey,
       sleep,
+      onProgress,
     ),
     idempotencyKey,
   };
@@ -1212,6 +1188,7 @@ export async function pushWorkerProject(
       initialPlan.remote.activeDeploymentId,
       true,
       workerEnvironmentContainers(linkedProject.config,"preview"),
+      options.onProgress,
     );
     releasedDeploymentId = text(deployed.deployment.id);
     nativeReceipts.push(...await applyNativeDeploymentPhase(api, options.clientOptions, workerState.id, "preview", nativePlan, "AFTER_CODE"));

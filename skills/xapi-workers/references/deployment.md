@@ -35,6 +35,16 @@ CF upload acceptance and edge propagation are separate. Read native settings
 and observe application behavior before claiming that new configuration is serving;
 do not replay deployment writes merely because one immediate request sees old values.
 
+Deployment and rollback requests send `Prefer: respond-async` and poll
+`GET /api/v1/workers/:id/deployments/:deploymentId` (falling back to `workers get`
+on older backends) through `QUEUED` / `DEPLOYING` until `ACTIVE` or `FAILED`
+(default wait window 15 minutes, overridable via `XAPI_DEPLOYMENT_TIMEOUT_MS`),
+printing throttled phase progress to `stderr`. Transient transport or
+`408`/`429`/`502`/`503`/`504` retries are enabled only for idempotent-keyed
+`deploy`, `rollback`, `artifact-uploads` prepare, and `PUT /queue-consumer`
+(never HTTP `500`, Secrets, deletion, retention, data export, resource creation,
+or D1 migrations).
+
 ## Project workflow
 
 Use one command layer for one task. For normal application deployment, stay in
