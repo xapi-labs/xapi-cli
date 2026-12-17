@@ -11,9 +11,11 @@
 
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
 import { loginWithApiKey } from './client.ts';
-import { isStoredApiKey, sessionFile } from './config.ts';
+import { getApiKeySource, isStoredApiKey, selectedProfileName, sessionFile } from './config.ts';
+import { withProfileLock, writeLocal } from './profiles.ts';
 
 const RENEW_BEFORE_MS = 60_000;
 const FALLBACK_TTL_MS = 5 * 60_000;
@@ -52,24 +54,87 @@ function writeSession(session: StoredSession): void {
   } catch { /* a cache that cannot be written only costs one more login */ }
 }
 
-/** A JWT for the account behind apiKey, reusing a still-valid stored session. */
-export async function sessionToken(apiKey: string, apiHost: string): Promise<string> {
-  const id = sessionId(apiKey, apiHost);
-  const persist = isStoredApiKey(apiKey);
-  const cached = persist ? readSession(id) : undefined;
-  if (cached && cached.expiresAt - RENEW_BEFORE_MS > Date.now()) return cached.token;
+// Recheck after login under the same lock as rotation/removal. A late
+// response must not recreate a removed profile or replace its new session.
+function updateSession(apiKey: string, update: () => void) {
+  const apply = () => { if (isStoredApiKey(apiKey)) update(); };
+  try {
+    if (getApiKeySource() === 'profile') withProfileLock(apply);
+    else apply();
+  } catch { /* Session caching is best effort. */ }
+}
 
-  const result = await loginWithApiKey(apiKey, apiHost) as { accessToken?: unknown };
+async function login(apiKey: string, apiHost: string): Promise<string> {
+  const result = await loginWithApiKey(apiKey, apiHost);
   if (typeof result?.accessToken !== 'string' || !result.accessToken) {
     throw new Error('Login failed: no access token returned');
   }
-  if (persist) writeSession({ id, token: result.accessToken, expiresAt: tokenExpiry(result.accessToken) });
   return result.accessToken;
 }
 
-/** Forget a session the server rejected (401) so the next call logs in again. */
-export function dropSession(apiKey: string, apiHost: string): void {
-  if (readSession(sessionId(apiKey, apiHost))) {
-    try { rmSync(sessionFile(), { force: true }); } catch { /* best effort */ }
+// The owner holds only this cache's login slot during network I/O. Put it
+// outside the profile so a concurrent removal can still remove the directory.
+function loginSlot(id: string): string {
+  const dir = dirname(sessionFile());
+  const name = selectedProfileName();
+  return join(name ? dirname(dir) : dir, `.login-${name ?? 'legacy'}-${id}`);
+}
+
+function recoverAbandonedSlot(file: string) {
+  try {
+    const owner = readFileSync(file, 'utf8');
+    const pid = Number(owner);
+    if (!Number.isSafeInteger(pid) || pid <= 0) return;
+    try { process.kill(pid, 0); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return;
+      // Serialize competing reapers and never remove a successor's slot.
+      withProfileLock(() => {
+        if (readFileSync(file, 'utf8') === owner) rmSync(file);
+      });
+    }
+  } catch { /* The owner or another waiter may already have removed it. */ }
+}
+
+/** Reuse a concurrent refresh, even if a late 401 rejected the previous token. */
+export async function sessionToken(apiKey: string, apiHost: string, rejected?: string): Promise<string> {
+  if (!isStoredApiKey(apiKey)) return login(apiKey, apiHost);
+  const id = sessionId(apiKey, apiHost);
+  const slot = loginSlot(id);
+  const fresh = () => {
+    const cached = readSession(id);
+    return cached && cached.token !== rejected && cached.expiresAt - RENEW_BEFORE_MS > Date.now()
+      ? cached.token : undefined;
+  };
+  const deadline = performance.now() + 30_000;
+  for (;;) {
+    const cached = fresh();
+    if (cached) return cached;
+    if (!existsSync(slot)) {
+      try {
+        // Publish the PID atomically so a crash cannot leave an empty slot.
+        writeLocal(slot, String(process.pid), false);
+        break;
+      } catch (error) {
+        // Preserve uncached operation on read-only filesystems.
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return login(apiKey, apiHost);
+      }
+    }
+    if (performance.now() >= deadline) throw new Error('Timed out waiting for another login. Retry later.');
+    recoverAbandonedSlot(slot);
+    await pause(50);
+  }
+  try {
+    // Another writer may have published between our first read and acquisition.
+    const cached = fresh();
+    if (cached) return cached;
+    if (rejected) updateSession(apiKey, () => {
+      if (readSession(id)?.token === rejected) rmSync(sessionFile(), { force: true });
+    });
+    const token = await login(apiKey, apiHost);
+    updateSession(apiKey, () => writeSession({ id, token, expiresAt: tokenExpiry(token) }));
+    return token;
+  } finally {
+    try { rmSync(slot); } catch { /* Best effort, like the cache itself. */ }
   }
 }

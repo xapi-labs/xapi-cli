@@ -1,8 +1,10 @@
+import { workerCli } from "./workers-follow-up.ts";
 import {
   existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   writeFileSync,
 } from "fs";
 import {
@@ -16,6 +18,9 @@ import {
 } from "path";
 import {
   WORKER_PROJECT_SCHEMA_URL,
+  WORKER_PROJECT_CONFIG_FILE,
+  withWorkerConfigLock,
+  replaceWorkerConfig,
   type WorkerProjectConfig,
   WorkerProjectConfigError,
 } from "./workers-project.ts";
@@ -177,7 +182,7 @@ function projectFiles(
     ".gitignore": "node_modules\ndist\n.dev.vars\n.env*\n!.env.example\n",
     "README.md": simpleAgent
       ? `# ${name}\n\nCreated from xAPI Worker template \`${template.id}@${template.version}\`.\n\n${template.description}\n\n## Requirements and local use\n\nUse Node.js 22.12.0 or newer for this template's Wrangler toolchain. The xAPI CLI's own Node minimum is not sufficient for this generated project.\n\nRead TEMPLATE.md before starting. For local development, put APP_TOKEN and MODEL_KEY in the ignored .dev.vars file; never commit their values.\n\n\`\`\`bash\nnode --version\nnpm install\nnpm run dev\n# In another terminal:\nnpm run build\n\`\`\`\n\nFollow TEMPLATE.md for create/link, Secret setup and cloud deployment. Published CLI examples use \`npx xapi-to\`, so a global xapi executable is not required. If this project came from an unreleased checkout, use that checkout's built CLI instead; a local package version does not prove the template is published on npm.\n`
-      : `# ${name}\n\nCreated from xAPI Worker template \`${template.id}@${template.version}\`.\n\n${template.description}\n\n\`\`\`bash\nnpm install\nnpm run dev\nnpm run build\nxapi workers plan --env preview\nxapi workers push --env preview\n\`\`\`\n\nDeclared resources are provisioned and bound by xAPI during plan/push. Set runtime secrets with \`xapi workers secrets set\`; never commit secret values to this project.\n`,
+      : `# ${name}\n\nCreated from xAPI Worker template \`${template.id}@${template.version}\`.\n\n${template.description}\n\nUse the same CLI build as for init. For a named profile, set \`DEPLOY_PROFILE\` in your shell to the name used at init. Unset \`XAPI_KEY\` and \`XAPI_API_KEY\`, then verify the name and fingerprint with \`xapi profile show --profile "$DEPLOY_PROFILE"\`. Keep your local profile name and key out of the project. For single-key use only, check \`xapi config show\` and omit the profile flags below.\n\nStandalone Action examples from \`get --code\` or \`call --code\` need a private \`XAPI_KEY\` in a separate process with \`XAPI_PROFILE\` unset. Keep deployment credentials out of Worker source and public variables. A profile-bound example checks the key fingerprint before sending a request. Regenerate it after rotation.\n\nUse separate project copies for parallel builds. If a Worker build is busy, wait and rerun the plan with the same profile. Do not run external builds in this directory at the same time. A read-only project root needs writable build outputs and temporary storage for the shared lock. Use the same CLI version across agents and leave the active build lock in place.\n\nIf another agent edits this project, review xapi.worker.json before retrying a conflict. If creation returned a workerId, verify it with the same profile and reconcile the project link. Do not create another Worker.\n\n\`\`\`bash\nnpm install\nnpm run dev\nnpm run build\nxapi workers plan --profile "$DEPLOY_PROFILE" --env preview\nxapi workers push --profile "$DEPLOY_PROFILE" --env preview\n\`\`\`\n\nDeclared resources are provisioned and bound by xAPI during plan/push. Set runtime secrets with \`xapi workers secrets set --profile "$DEPLOY_PROFILE"\`; never commit secret values to this project.\n`,
     "package.json": `${JSON.stringify(
       {
         name: slug,
@@ -316,6 +321,9 @@ export function initWorkerProject(
     mkdirSync(rootDir, { recursive: true });
   }
 
+  const configPath = join(rootDir, WORKER_PROJECT_CONFIG_FILE);
+  const original = options.force && lstatSync(configPath, { throwIfNoEntry: false })?.isFile()
+    ? readFileSync(configPath, "utf8") : undefined;
   const files = projectFiles(
     slug,
     name,
@@ -344,11 +352,16 @@ export function initWorkerProject(
       }
     }
   }
-  for (const file of managedFiles) {
-    const absolute = join(rootDir, file);
-    mkdirSync(dirname(absolute), { recursive: true });
-    writeFileSync(absolute, files[file], { encoding: "utf8", flag: "w" });
-  }
+  withWorkerConfigLock(configPath, original, () => {
+    for (const file of managedFiles) {
+      if (file === WORKER_PROJECT_CONFIG_FILE) continue;
+      const absolute = join(rootDir, file);
+      mkdirSync(dirname(absolute), { recursive: true });
+      writeFileSync(absolute, files[file], { encoding: "utf8", flag: "w" });
+    }
+    replaceWorkerConfig(configPath, files[WORKER_PROJECT_CONFIG_FILE]);
+  });
+  const executable = template.id === "agent" || template.id === "chat" ? "npx xapi-to" : "xapi";
   return {
     rootDir,
     configPath: join(rootDir, "xapi.worker.json"),
@@ -365,17 +378,17 @@ export function initWorkerProject(
       ...(template.id === "agent" || template.id === "chat"
         ? [
             "cat TEMPLATE.md",
-            "npx xapi-to workers plan --env preview --local   # builds locally, no key needed",
-            "npx xapi-to workers create --config xapi.worker.json",
+            `${workerCli("plan", executable)} --env preview --local   # builds locally, no key needed`,
+            `${workerCli("create", executable)} --config xapi.worker.json`,
             // Secrets need the Worker ID that create returns.
             ...template.defaultSecrets.map(
               (secret) =>
-                `npx xapi-to workers secrets set <worker-id> ${secret} --env preview --from-env ${secret}`,
+                `${workerCli("secrets set", executable)} <worker-id> ${secret} --env preview --from-env ${secret}`,
             ),
           ]
         : ["npm run dev"]),
-      `${template.id === "agent" || template.id === "chat" ? "npx xapi-to" : "xapi"} workers plan --env preview`,
-      `${template.id === "agent" || template.id === "chat" ? "npx xapi-to" : "xapi"} workers push --env preview`,
+      `${workerCli("plan", executable)} --env preview`,
+      `${workerCli("push", executable)} --env preview`,
     ],
     mode: "new",
   };

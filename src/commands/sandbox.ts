@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile, open, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { HttpError } from '../client.ts';
-import { getConfig, requireApiKey, XAPI_SANDBOX_HOST } from '../config.ts';
+import { getConfig, requireApiKey, selectedProfileName, XAPI_SANDBOX_HOST } from '../config.ts';
 import { err, getFormat, output } from '../format.ts';
 import * as sandbox from '../sandbox-client.ts';
 import type { SandboxClientOptions, SandboxDetail, SandboxRequirements } from '../sandbox-client.ts';
@@ -373,6 +373,25 @@ export function sandboxOptions(flags: Record<string, string>): SandboxClientOpti
   return { sandboxHost: host, apiKey: cfg.apiKey!, ...(provider ? { provider } : {}) };
 }
 
+// Only emit validated routing values. In particular, never echo a rejected
+// host (it may contain credentials) or the API key from the client options.
+function recoveryCommand(opts: SandboxClientOptions, action: 'get' | 'terminate' | 'history', id?: string) {
+  const profile = selectedProfileName();
+  const args = ['xapi-to', 'sandbox', action];
+  if (action === 'history') args.push('--state', 'ACTIVE', '--page-size', '100');
+  else if (id && /^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$/.test(id)) args.push(id);
+  else return undefined;
+  if (profile) args.push('--profile', profile);
+  try {
+    sandbox.sandboxBaseUrl(opts.sandboxHost, opts.provider);
+    const host = sandbox.sandboxBaseUrl(opts.sandboxHost);
+    if (!/^https?:\/\/[a-zA-Z0-9.:[\]-]+$/.test(host)) return undefined;
+    args.push('--host', host);
+  } catch { return undefined; }
+  if (opts.provider) args.push('--provider', opts.provider);
+  return args.join(' ');
+}
+
 export function requirementsFromFlags(
   flags: Record<string, string>,
   defaultCapabilities?: string[],
@@ -651,12 +670,12 @@ export async function sandboxCreate(args: string[], flags: Record<string, string
       clientIdempotencyKey: idempotencyKey,
       recovery: created?.id
         ? {
-            inspect: `xapi-to sandbox get ${created.id}`,
-            terminate: `xapi-to sandbox terminate ${created.id}`,
+            inspect: recoveryCommand(opts, 'get', created.id),
+            terminate: recoveryCommand(opts, 'terminate', created.id),
           }
         : {
             retry: `repeat the create command with --idempotency-key ${idempotencyKey}`,
-            reconcile: 'xapi-to sandbox history --state ACTIVE --page-size 100',
+            reconcile: recoveryCommand(opts, 'history'),
           },
     });
   }
@@ -823,7 +842,7 @@ export async function sandboxState(
       instanceId: id,
       clientIdempotencyKey,
       recovery: {
-        inspect: `xapi-to sandbox get ${id}`,
+        inspect: recoveryCommand(opts, 'get', id),
         retry: `repeat with --idempotency-key ${clientIdempotencyKey}`,
       },
     });
@@ -924,9 +943,9 @@ export async function sandboxRun(args: string[], flags: Record<string, string>) 
         ? { kept: true, warning: 'billing continues until terminated' }
         : cleanupSummary(cleanup),
       recovery: id
-        ? { inspect: `xapi-to sandbox get ${id}`, terminate: `xapi-to sandbox terminate ${id}` }
+        ? { inspect: recoveryCommand(opts, 'get', id), terminate: recoveryCommand(opts, 'terminate', id) }
         : {
-            reconcile: 'xapi-to sandbox history --state ACTIVE --page-size 100',
+            reconcile: recoveryCommand(opts, 'history'),
             retryCreateWithSameKey: idempotencyKey,
           },
     });

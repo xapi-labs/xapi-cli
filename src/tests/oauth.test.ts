@@ -124,6 +124,33 @@ describe('oauth commands', () => {
       expect(initiateOAuthSpy).toHaveBeenCalledWith(MOCK_KEY_ID, 'prov-1', MOCK_JWT, expect.any(String), undefined);
     });
 
+    it('does not authorize when session refresh fails', async () => {
+      loginSpy.mockResolvedValueOnce({ accessToken: 'stale' }).mockRejectedValueOnce(new Error('login failed'));
+      listKeysSpy.mockRejectedValueOnce(new client.HttpError(401, 'expired'));
+      await expect(oauthBind([], {})).rejects.toThrow('err called');
+      expect(loginSpy).toHaveBeenCalledTimes(2);
+      expect(listKeysSpy).toHaveBeenCalledTimes(1);
+      expect(initiateOAuthSpy).not.toHaveBeenCalled();
+    });
+
+    it('never authorizes the first of multiple matching key previews', async () => {
+      listKeysSpy.mockResolvedValue([{ ...mockKeys[0], id: 'other' }, ...mockKeys]);
+      await expect(oauthBind([], {})).rejects.toThrow('err called');
+      expect(errSpy).toHaveBeenCalledWith('oauth bind failed', expect.stringContaining('same preview'));
+      expect(initiateOAuthSpy).not.toHaveBeenCalled();
+    });
+
+    it('refreshes a rejected key lookup once and never replays the authorization POST', async () => {
+      loginSpy.mockResolvedValueOnce({ accessToken: 'stale' });
+      listKeysSpy.mockRejectedValueOnce(new client.HttpError(401, 'expired'));
+      initiateOAuthSpy.mockRejectedValue(new client.HttpError(401, 'denied'));
+      await expect(oauthBind([], {})).rejects.toThrow('err called');
+      expect(listKeysSpy).toHaveBeenCalledTimes(2);
+      expect(loginSpy).toHaveBeenCalledTimes(2);
+      expect(initiateOAuthSpy).toHaveBeenCalledTimes(1);
+      expect(initiateOAuthSpy).toHaveBeenCalledWith(MOCK_KEY_ID, 'prov-1', MOCK_JWT, expect.any(String), undefined);
+    });
+
     it('does not fall back to a sole mismatched modern key preview', async () => {
       listKeysSpy.mockResolvedValue([
         { id: 'wrong', name: 'wrong', keyPreview: 'sk-abc1****0000', oauthEnabled: false },
@@ -209,6 +236,7 @@ describe('oauth commands', () => {
   });
 
   describe('pollForBinding', () => {
+    const readBindings = (signal: AbortSignal) => client.listOAuthBindings(MOCK_JWT, config.XAPI_API_HOST, signal);
     it('does not start a poll after the deadline', async () => {
       const listBindingsSpy = spyOn(client, 'listOAuthBindings').mockResolvedValue([] as any);
 
@@ -216,7 +244,7 @@ describe('oauth commands', () => {
         const binding = await pollForBinding(
           MOCK_KEY_ID,
           'prov-1',
-          MOCK_JWT,
+          readBindings,
           new Date(),
           new Set(),
           0,
@@ -253,7 +281,7 @@ describe('oauth commands', () => {
         const binding = await pollForBinding(
           MOCK_KEY_ID,
           'prov-1',
-          MOCK_JWT,
+          readBindings,
           new Date(),
           new Set(),
           20,
@@ -284,7 +312,7 @@ describe('oauth commands', () => {
         const binding = await pollForBinding(
           MOCK_KEY_ID,
           'prov-1',
-          MOCK_JWT,
+          readBindings,
           new Date(),
           new Set(),
           10,
@@ -307,7 +335,7 @@ describe('oauth commands', () => {
           pollForBinding(
             MOCK_KEY_ID,
             'prov-1',
-            MOCK_JWT,
+            readBindings,
             new Date(),
             new Set(),
             100,
@@ -335,7 +363,7 @@ describe('oauth commands', () => {
         const binding = await pollForBinding(
           MOCK_KEY_ID,
           'prov-1',
-          MOCK_JWT,
+          readBindings,
           new Date('2026-06-03T00:00:00.000Z'),
           new Set(),
           100,
@@ -373,7 +401,7 @@ describe('oauth commands', () => {
       const binding = await pollForBinding(
         MOCK_KEY_ID,
         'prov-1',
-        MOCK_JWT,
+        readBindings,
         new Date('2026-06-03T00:00:00.000Z'),
         new Set(['old-binding']),
         100,
@@ -397,6 +425,17 @@ describe('oauth commands', () => {
 
     afterEach(() => {
       listBindingsSpy.mockRestore();
+    });
+
+    it('stops after the second 401 and never refreshes on a 403', async () => {
+      listBindingsSpy.mockRejectedValue(new client.HttpError(401, 'expired'));
+      await expect(oauthStatus([], {})).rejects.toThrow('err called');
+      expect(loginSpy).toHaveBeenCalledTimes(2);
+      expect(listBindingsSpy).toHaveBeenCalledTimes(2);
+      listBindingsSpy.mockRejectedValue(new client.HttpError(403, 'forbidden'));
+      await expect(oauthStatus([], {})).rejects.toThrow('err called');
+      expect(loginSpy).toHaveBeenCalledTimes(3);
+      expect(listBindingsSpy).toHaveBeenCalledTimes(3);
     });
 
     it('lists bindings with provider and account info', async () => {
@@ -447,6 +486,13 @@ describe('oauth commands', () => {
 
     afterEach(() => {
       deleteBindingSpy.mockRestore();
+    });
+
+    it('never retries a rejected deletion', async () => {
+      deleteBindingSpy.mockRejectedValue(new client.HttpError(401, 'denied'));
+      await expect(oauthUnbind(['bind-uuid-1'], {})).rejects.toThrow('err called');
+      expect(deleteBindingSpy).toHaveBeenCalledTimes(1);
+      expect(loginSpy).toHaveBeenCalledTimes(1);
     });
 
     it('deletes a binding by ID', async () => {

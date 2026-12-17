@@ -1,3 +1,4 @@
+import { workerCli } from "./workers-follow-up.ts";
 import {
   HttpError,
   isRetryableRequestError,
@@ -138,7 +139,7 @@ async function uploadAuthorizedObject(
 export class WorkerArtifactObjectUploadError extends Error {
   readonly recovery: Record<string, unknown>;
   constructor(workerId: string, uploadId: string, failure: WorkerObjectUploadError) {
-    const next = `xapi workers upload-status ${JSON.stringify(workerId)} --upload ${uploadId}`;
+    const next = `${workerCli("upload-status")} ${JSON.stringify(workerId)} --upload ${uploadId}`;
     super(failure.message + `; upload ID ${uploadId}; query with ${next}`);
     this.name = 'WorkerArtifactObjectUploadError';
     this.recovery = {errorCode: 'worker_artifact_object_upload_failed', uploadId,
@@ -352,7 +353,7 @@ export async function uploadDirectWorkerArtifact(
     let cursor = 0;
     let sessionExpiresAt = Infinity;
     let uploadedBytes = 0;
-    progress(`Uploading ${prepared.files.size} files to R2; upload ID ${uploadId}; query with xapi workers upload-status ${JSON.stringify(workerId)} --upload ${uploadId}`, true);
+    progress(`Uploading ${prepared.files.size} files to R2; upload ID ${uploadId}; query with ${workerCli("upload-status")} ${JSON.stringify(workerId)} --upload ${uploadId}`, true);
     while (true) {
       if (page.uploadId !== uploadId || !Array.isArray(page.files))
         throw new Error('Invalid Worker upload authorization');

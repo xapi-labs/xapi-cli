@@ -1,3 +1,4 @@
+import { workerCli } from "./workers-follow-up.ts";
 import type {
   WorkerDeploymentPlan,
   WorkerPlanAction,
@@ -148,8 +149,8 @@ function metadataRow(label: string, value: string): string {
 function nextSteps(plan: WorkerDeploymentPlan): string[] {
   const command =
     plan.environment === "preview"
-      ? "xapi workers push --env preview"
-      : "xapi workers promote --to production";
+      ? `${workerCli("push")} --env preview`
+      : `${workerCli("promote")} --to production`;
   const blockers = plan.actions.filter(
     (action) => action.operation === "BLOCKED",
   );
@@ -173,18 +174,18 @@ function nextSteps(plan: WorkerDeploymentPlan): string[] {
     const deleteCommands = remoteResources
       .map(
         (action) =>
-          `     xapi workers resources destroy --env ${plan.environment} --binding ${action.key} --yes`,
+          `     ${workerCli("resources destroy")} --env ${plan.environment} --binding ${action.key} --yes`,
       );
     return [
       "  1. Resolve the MANUAL items before treating this environment as synchronized.",
       ...(remoteResources.length
         ? [
-            `  2. Keep remote-only resources: xapi workers resources pull --env ${plan.environment}`,
+            `  2. Keep remote-only resources: ${workerCli("resources pull")} --env ${plan.environment}`,
             "     Or back up and destroy resources that should no longer exist:",
             ...deleteCommands,
-            `  3. Re-run: xapi workers plan --env ${plan.environment}`,
+            `  3. Re-run: ${workerCli("plan")} --env ${plan.environment}`,
           ]
-        : [`  2. Re-run: xapi workers plan --env ${plan.environment}`]),
+        : [`  2. Re-run: ${workerCli("plan")} --env ${plan.environment}`]),
     ];
   }
   if (!blockers.length) {
@@ -210,15 +211,15 @@ function nextSteps(plan: WorkerDeploymentPlan): string[] {
       `  1. Set the required Secrets: ${missingSecrets.join(", ")}`,
       ...missingSecrets.map(
         (name) =>
-          `     xapi workers secrets set ${workerId} ${name} --env ${plan.environment} --from-env ${name}`,
+          `     ${workerCli("secrets set")} ${workerId} ${name} --env ${plan.environment} --from-env ${name}`,
       ),
-      `  2. Re-run: xapi workers plan --env ${plan.environment}`,
+      `  2. Re-run: ${workerCli("plan")} --env ${plan.environment}`,
       `  3. Apply: ${command}`,
     ];
   }
   return [
     "  1. Resolve the BLOCKED items shown above.",
-    `  2. Re-run: xapi workers plan --env ${plan.environment}`,
+    `  2. Re-run: ${workerCli("plan")} --env ${plan.environment}`,
   ];
 }
 

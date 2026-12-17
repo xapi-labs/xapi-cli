@@ -20,7 +20,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,6 +71,14 @@ function sleep(ms) {
 
 async function loadAiApiKey() {
   if (process.env.XAPI_AI_KEY) return { apiKey: process.env.XAPI_AI_KEY, source: 'XAPI_AI_KEY' };
+  // The model gateway is production-only. Never substitute the legacy
+  // account or the test Sandbox key for a selected CLI profile.
+  const hasDefault = await stat(join(homedir(), '.xapi', 'default-profile')).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (process.env.XAPI_PROFILE !== undefined || hasDefault) {
+    throw new Error('Set XAPI_AI_KEY explicitly for the production model gateway when using a CLI profile.');
+  }
   try {
     const config = JSON.parse(await readFile(join(homedir(), '.xapi', 'config.json'), 'utf8'));
     if (typeof config?.apiKey === 'string' && config.apiKey.trim()) {
@@ -281,6 +289,10 @@ async function runProcess(command, args, env = process.env) {
 async function runCliDemo(apiKey) {
   const scope = 'CLI';
   step(scope, '调用本地构建的 xapi-to sandbox run');
+  const env = { ...process.env, XAPI_KEY: apiKey };
+  delete env.XAPI_PROFILE;
+  delete env.XAPI_API_KEY;
+  delete env.XAPI_AI_KEY;
   const executed = await runProcess(process.execPath, [
     CLI,
     'sandbox', 'run',
@@ -288,7 +300,7 @@ async function runCliDemo(apiKey) {
     '--provider', provider,
     '--max-hourly-usd', maxHourlyUsd.toFixed(2),
     '--command', 'printf "CLI_DEMO_OK=42\\n"',
-  ], { ...process.env, XAPI_KEY: apiKey, XAPI_API_KEY: '' });
+  ], env);
   if (executed.code !== 0) {
     throw new Error(`CLI exited ${executed.code}: ${executed.stderr || executed.stdout}`);
   }
@@ -395,7 +407,7 @@ async function finalActiveGate(apiKey, testInstanceIds) {
   };
 }
 
-const aiCredential = await loadAiApiKey();
+const aiCredential = mode === 'all' || mode === 'openai' ? await loadAiApiKey() : null;
 const report = {
   status: 'running',
   mode,
@@ -408,7 +420,7 @@ const report = {
   },
   credentials: {
     sandbox: { source: sandboxCredentialSource },
-    ai: { source: aiCredential.source },
+    ai: { source: aiCredential?.source ?? null },
   },
   startedAt: new Date().toISOString(),
   results: {},

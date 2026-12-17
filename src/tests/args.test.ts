@@ -6,6 +6,17 @@ import { describe, it, expect } from 'bun:test';
 import { parseArgs } from '../args.ts';
 
 describe('parseArgs', () => {
+  it('rejects ambiguous profile selectors only in CLI options', () => {
+    for (const flag of ['--Profile', '--PROFILE', '--profile-name', '--profileName', '--profile_id', '--profile-id']) {
+      expect(() => parseArgs(['call', 'svc.op', flag, 'beta'])).toThrow('--profile <name>');
+      expect(() => parseArgs(['list', flag + '=beta'])).toThrow('--profile <name>');
+    }
+    expect(parseArgs(['sandbox', 'run', '--profile=beta', '--', 'tool', '--Profile', 'other'])).toEqual({
+      positional: ['sandbox', 'run', 'tool', '--Profile', 'other'], flags: { profile: 'beta' },
+    });
+    expect(parseArgs(['--profiler', 'cpu']).flags).toEqual({ profiler: 'cpu' });
+  });
+
   it('collects positional args', () => {
     expect(parseArgs(['call', 'twitter.x'])).toEqual({ positional: ['call', 'twitter.x'], flags: {} });
   });
@@ -42,5 +53,20 @@ describe('parseArgs', () => {
 
   it('preserves an empty space-form value instead of coercing to boolean', () => {
     expect(parseArgs(['x', '--q', '']).flags).toEqual({ q: '' });
+  });
+
+  it('distinguishes explicit retry keys from bare flags and preserves their exact value', () => {
+    for (const flag of ['--idempotency-key', '--idempotencyKey']) {
+      expect(() => parseArgs([flag])).toThrow('requires a non-empty value');
+      expect(() => parseArgs([flag, '--format', 'json'])).toThrow('requires a non-empty value');
+      expect(() => parseArgs([flag + '='])).toThrow('requires a non-empty value');
+      expect(parseArgs([flag, 'true']).flags[flag.slice(2)]).toBe('true');
+      expect(parseArgs([flag + '=--retry-A']).flags[flag.slice(2)]).toBe('--retry-A');
+    }
+  });
+
+  it('leaves positional data after -- untouched', () => {
+    const data = ['--agent', '--preview', '--preview', '--idempotency-key'];
+    expect(parseArgs(['--', ...data])).toEqual({ positional: data, flags: {} });
   });
 });
