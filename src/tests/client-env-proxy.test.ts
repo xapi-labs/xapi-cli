@@ -21,23 +21,31 @@ const node = candidates.find(binary => {
   const result = spawnSync(binary, ['--help'], { env, encoding: 'utf8', timeout: 5000 });
   return result.status === 0 && result.stdout.includes('--use-env-proxy');
 });
-const configSupported = node && spawnSync(node, ['--help'], { env, encoding: 'utf8' }).stdout.includes('--experimental-config-file');
+const help = node ? spawnSync(node, ['--help'], { env, encoding: 'utf8' }).stdout : '';
+const experimentalConfigSupported = help.includes('--experimental-config-file');
 const version = node && spawnSync(node, ['--version'], { env, encoding: 'utf8' }).stdout.trim();
 
-for (const mode of ['flag', 'env', 'options', 'no-proxy', 'disabled', 'direct',
+// Run both spellings on supporting runtimes, using the same routing and deadline assertions.
+const stableModes = help.includes('--config-file=') ? [
+  'stable-default-config', 'stable-default-config-false-env', 'stable-config',
+  'stable-config-false-env', 'stable-config-no-proxy', 'stable-config-disabled', 'stable-config-false-env-flag',
+] : [];
+for (const scenario of ['flag', 'env', 'options', 'no-proxy', 'disabled', 'direct',
   'config', 'config-disabled', 'config-no-proxy', 'config-direct', 'default-config',
   'flag-underscore', 'options-underscore', 'config-underscore', 'config-underscore-direct', 'negative-underscore',
   'config-false-env', 'default-config-false-env', 'config-absent-env', 'config-false-env-options', 'config-false-env-flag',
   'config-underscore-false-env', 'disabled-env', 'preload-delete-env', 'preload-options-delete-env', 'require-delete-env',
   'config-false-env-preload', 'env-file-preload', 'env-file-if-exists-preload',
-  'env-file-preload-underscore', 'env-file-if-exists-preload-underscore']) {
-  test.skipIf(!node || (mode.includes('config') && !configSupported))(`native environment proxy routing is preserved (${mode}, ${version})`, async () => {
+  'env-file-preload-underscore', 'env-file-if-exists-preload-underscore', ...stableModes]) {
+  const mode = scenario.replace(/^stable-/, '');
+  const needsExperimentalConfig = mode.includes('config') && !scenario.startsWith('stable-');
+  test.skipIf(!node || (needsExperimentalConfig && !experimentalConfigSupported))(`native environment proxy routing is preserved (${scenario}, ${version})`, async () => {
     const root = mkdtempSync(join(process.cwd(), '.env-proxy-test-'));
     try {
       const build = await Bun.build({ entrypoints: [join(import.meta.dir, 'client-env-proxy-native.ts')],
         outdir: root, naming: 'runner.mjs', target: 'node', format: 'esm', packages: 'external' });
       expect(build.success).toBe(true);
-      const result = spawnSync(node!, [join(root, 'runner.mjs'), mode], { env, encoding: 'utf8', timeout: 30_000 });
+      const result = spawnSync(node!, [join(root, 'runner.mjs'), scenario], { env, encoding: 'utf8', timeout: 30_000 });
       expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: '' });
       const { report } = JSON.parse(result.stdout);
       const direct = ['disabled', 'disabled-env', 'direct', 'config-disabled', 'config-direct',

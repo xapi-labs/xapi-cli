@@ -69,7 +69,9 @@ if (process.argv[2] === '--probe') {
   } else throw new Error('unknown local probe');
   console.log(JSON.stringify({ result: 'passed', deadlineDispatches, intercepted }));
 } else {
-  const mode = process.argv[2] || 'flag';
+  const scenario = process.argv[2] || 'flag';
+  const stableConfig = scenario.startsWith('stable-');
+  const mode = scenario.replace(/^stable-/, '');
   const sockets = new Set<Duplex>();
   let targetRequests = 0;
   let proxyConnects = 0;
@@ -161,12 +163,15 @@ if (process.argv[2] === '--probe') {
       if (mode === 'disabled') { env.NODE_OPTIONS = '--use-env-proxy'; flags.push('--no-use-env-proxy'); }
       if (mode === 'negative-underscore') { env.NODE_OPTIONS = '--use-env-proxy'; flags.push('--no_use_env_proxy'); }
       if (mode.startsWith('config')) {
-        const configFlag = mode.startsWith('config-underscore') ? '--experimental_config_file' : '--experimental-config-file';
+        const configFlag = stableConfig ? '--config-file'
+          : mode.startsWith('config-underscore') ? '--experimental_config_file' : '--experimental-config-file';
         flags.splice(0, flags.length, `${configFlag}=${configPath}`);
         if (mode === 'config-disabled') flags.push('--no-use-env-proxy');
         if (mode === 'config-false-env-flag') flags.push('--use-env-proxy');
       }
-      if (mode.startsWith('default-config')) flags.splice(0, flags.length, '--experimental-default-config-file');
+      if (mode.startsWith('default-config')) {
+        flags.splice(0, flags.length, stableConfig ? '--config-file' : '--experimental-default-config-file');
+      }
       if (dotenvPreload) {
         const name = mode.includes('if-exists') ? '--env-file-if-exists' : '--env-file';
         const flag = mode.endsWith('underscore') ? `--${name.slice(2).replace(/-/g, '_')}` : name;
@@ -192,7 +197,7 @@ if (process.argv[2] === '--probe') {
       report[probe] = { proxyConnects: proxyConnects - beforeProxy, targetRequests: targetRequests - beforeTarget,
         deadlineDispatches: result.deadlineDispatches, intercepted: result.intercepted || 0 };
     }
-    console.log(JSON.stringify({ node: process.version, mode, report }));
+    console.log(JSON.stringify({ node: process.version, mode: scenario, report }));
   } finally {
     await rm(configRoot, { recursive: true, force: true });
     for (const socket of sockets) socket.destroy();
