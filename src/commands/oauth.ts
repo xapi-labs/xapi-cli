@@ -15,9 +15,10 @@
  */
 
 import { spawnSync } from 'child_process';
-import { XAPI_API_HOST, getConfig, requireApiKey } from '../config.ts';
+import { XAPI_API_HOST, cliCommand, getConfig, requireApiKey } from '../config.ts';
 import { sessionToken } from '../session.ts';
 import {
+  HttpError,
   listKeys,
   listOAuthProviders,
   initiateOAuth,
@@ -133,7 +134,7 @@ function resolveOnPollAbort<T>(
 export async function pollForBinding(
   apiKeyId: string,
   providerId: string,
-  jwtToken: string,
+  readBindings: (signal: AbortSignal) => ReturnType<typeof listOAuthBindings>,
   startedAt: Date,
   existingBindingIds: Set<string> = new Set(),
   timeoutMs = 5 * 60 * 1000,
@@ -159,7 +160,7 @@ export async function pollForBinding(
 
       try {
         const bindings = await resolveOnPollAbort(
-          listOAuthBindings(jwtToken, XAPI_API_HOST, controller.signal),
+          readBindings(controller.signal),
           controller.signal,
         );
         if (bindings === POLL_DEADLINE || Date.now() >= deadline) break;
@@ -194,33 +195,49 @@ export async function pollForBinding(
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
-async function loginAndGetJwt(apiKey: string): Promise<string> {
-  return sessionToken(apiKey, XAPI_API_HOST);
+// Only retry reads. An authorization or deletion may already have taken effect.
+async function oauthSession(apiKey: string) {
+  let token = await sessionToken(apiKey, XAPI_API_HOST);
+  let refreshed = false;
+  return {
+    get token() { return token; },
+    async read<T>(request: (token: string) => Promise<T>): Promise<T> {
+      try { return await request(token); }
+      catch (error) {
+        if (refreshed || !(error instanceof HttpError) || error.status !== 401) throw error;
+        refreshed = true;
+        token = await sessionToken(apiKey, XAPI_API_HOST, token);
+        return request(token);
+      }
+    },
+  };
 }
 
 /**
  * Find the API key record that corresponds to the current plaintext API key.
  * Matches the exact backend preview (prefix + masked middle + suffix).
  */
-async function findCurrentKeyRecord(
+function findCurrentKeyRecord(
   plaintextKey: string,
-  jwtToken: string,
-): Promise<{ id: string; name: string; keyPreview: string; oauthEnabled: boolean }> {
-  const keys = await listKeys(jwtToken, XAPI_API_HOST);
+  keys: Awaited<ReturnType<typeof listKeys>>,
+) {
   if (!Array.isArray(keys) || keys.length === 0) {
     throw new Error('No API keys found for this account');
   }
   const prefix = plaintextKey.substring(0, 7);
   const suffix = plaintextKey.slice(-4);
   const expectedPreview = `${prefix}****${suffix}`;
-  const match = keys.find((k) => k.keyPreview === expectedPreview);
-  if (match) return match;
+  const matches = keys.filter(k => k.keyPreview === expectedPreview);
+  if (matches.length > 1) {
+    throw new Error('Multiple API keys have the same preview. Binding stopped. Select the intended key in the xAPI Console.');
+  }
+  if (matches.length === 1) return matches[0];
   // Preserve compatibility with a sole legacy record that did not use the
   // prefix****suffix preview format. Never fall back from a mismatched modern
   // preview, which could select the wrong key.
   if (keys.length === 1 && !keys[0].keyPreview.includes('****')) return keys[0];
   throw new Error(
-    `Current API key (${prefix}...) was not found in your account keys. Run "xapi-to config set apiKey=<key>" with a valid key before binding OAuth.`,
+    `Current API key was not found in your account keys. Check "${cliCommand('config show')}" before binding OAuth.`,
   );
 }
 
@@ -401,10 +418,11 @@ export async function oauthBind(args: string[], flags: Record<string, string>) {
 
   try {
     // 1. Login to get JWT
-    const jwtToken = await loginAndGetJwt(apiKey);
+    const session = await oauthSession(apiKey);
 
     // 2. Find the API key record
-    const keyRecord = await findCurrentKeyRecord(apiKey, jwtToken);
+    const keys = await session.read(token => listKeys(token, XAPI_API_HOST));
+    const keyRecord = findCurrentKeyRecord(apiKey, keys);
 
     // Enabling OAuth on an existing key requires a full console login.
     if (!keyRecord.oauthEnabled) {
@@ -414,7 +432,7 @@ export async function oauthBind(args: string[], flags: Record<string, string>) {
       throw new Error(
         'OAuth is disabled for this API key. Sign in to ' + consoleLocation + ', ' +
         'open this key under API Keys > Limits and access, and choose Enable OAuth. ' +
-        'Enter the original key in the console, then retry xapi-to oauth bind.',
+        `Enter the original key in the console. Verify "${cliCommand('config show')}" and repeat the original bind command with the same provider and scopes.`,
       );
     }
 
@@ -459,7 +477,7 @@ export async function oauthBind(args: string[], flags: Record<string, string>) {
     const existingBindingIds = new Set<string>();
     if (isTTY) {
       try {
-        const existingBindings = await listOAuthBindings(jwtToken, XAPI_API_HOST);
+        const existingBindings = await session.read(token => listOAuthBindings(token, XAPI_API_HOST));
         if (Array.isArray(existingBindings)) {
           for (const binding of existingBindings) {
             if (binding.apiKeyId === keyRecord.id && binding.providerId === provider.id) {
@@ -467,14 +485,15 @@ export async function oauthBind(args: string[], flags: Record<string, string>) {
             }
           }
         }
-      } catch {
+      } catch (error) {
+        if (!isRetryableRequestError(error)) throw error;
         // Polling below still uses authorizationStartedAt to avoid accepting old bindings.
       }
     }
 
     // 6. Initiate OAuth authorization
     const authorizationStartedAt = new Date();
-    const result = await initiateOAuth(keyRecord.id, provider.id, jwtToken, XAPI_API_HOST, scopes);
+    const result = await initiateOAuth(keyRecord.id, provider.id, session.token, XAPI_API_HOST, scopes);
     const { authorizationUrl } = result;
     let authorizationTarget: URL;
     try {
@@ -505,7 +524,7 @@ export async function oauthBind(args: string[], flags: Record<string, string>) {
       const binding = await pollForBinding(
         keyRecord.id,
         provider.id,
-        jwtToken,
+        signal => session.read(token => listOAuthBindings(token, XAPI_API_HOST, signal)),
         authorizationStartedAt,
         existingBindingIds,
       );
@@ -517,7 +536,7 @@ export async function oauthBind(args: string[], flags: Record<string, string>) {
         console.error(`\n  Authorization complete! Bound to @${account}\n`);
         output({ status: 'success', provider: provider.name, account, scopes }, flags.format as any);
       } else {
-        err('oauth bind timed out', 'Authorization was not completed within 5 minutes. Run "xapi-to oauth bind" again.');
+        err('oauth bind timed out', `Check "${cliCommand('oauth status')}" before repeating the original bind command with the same provider and scopes.`);
       }
     } else {
       // Non-interactive / agent mode: just output the URL
@@ -545,13 +564,13 @@ export async function oauthStatus(args: string[], flags: Record<string, string>)
   const apiKey = cfg.apiKey!;
 
   try {
-    const jwtToken = await loginAndGetJwt(apiKey);
-    const bindings = await listOAuthBindings(jwtToken, XAPI_API_HOST);
+    const session = await oauthSession(apiKey);
+    const bindings = await session.read(token => listOAuthBindings(token, XAPI_API_HOST));
 
     if (!Array.isArray(bindings) || bindings.length === 0) {
       output({
         status: 'no_bindings',
-        message: 'No OAuth bindings found. Run "xapi-to oauth bind" to connect an account.',
+        message: `No OAuth bindings found. Run "${cliCommand('oauth bind')}" to connect an account.`,
       }, flags.format as any);
       return;
     }
@@ -590,7 +609,7 @@ export async function oauthUnbind(args: string[], flags: Record<string, string>)
   }
 
   try {
-    const jwtToken = await loginAndGetJwt(apiKey);
+    const jwtToken = await sessionToken(apiKey, XAPI_API_HOST);
     const result = await deleteOAuthBinding(bindingId, jwtToken, XAPI_API_HOST);
     output({ success: result.success, message: 'OAuth binding removed' }, flags.format as any);
   } catch (e: any) {

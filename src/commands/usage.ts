@@ -6,6 +6,7 @@ import {
   request,
 } from '../client.ts';
 import {
+  cliCommand,
   getConfig,
   requireApiKey,
   XAPI_API_HOST,
@@ -20,6 +21,8 @@ export const USAGE_HELP = `xapi-to usage - Read a finalized request cost receipt
 USAGE
   xapi-to usage <request-id> [--format json|pretty|table]
   xapi-to usage wait <request-id> [--interval 1s] [--timeout 30s]
+
+Keep the original --profile <name> or process-level XAPI_PROFILE for both commands.
 
 Use a request ID from the call's billing.request_ids, the X-XAPI-Request-Ids
 header, or the final xapi.usage SSE event.
@@ -113,9 +116,7 @@ export async function usage(args: string[], flags: Record<string, string>) {
   if (!requestId) {
     err(
       'request ID required',
-      shouldWait
-        ? 'Run: xapi-to usage wait <request-id>'
-        : 'Run: xapi-to usage <request-id>',
+      `Run: ${cliCommand(shouldWait ? 'usage wait <request-id>' : 'usage <request-id>')}`,
     );
   }
 

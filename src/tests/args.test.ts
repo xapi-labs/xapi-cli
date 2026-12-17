@@ -6,6 +6,17 @@ import { describe, it, expect } from 'bun:test';
 import { parseArgs } from '../args.ts';
 
 describe('parseArgs', () => {
+  it('rejects ambiguous profile selectors only in CLI options', () => {
+    for (const flag of ['--Profile', '--PROFILE', '--profile-name', '--profileName', '--profile_id', '--profile-id']) {
+      expect(() => parseArgs(['call', 'svc.op', flag, 'beta'])).toThrow('--profile <name>');
+      expect(() => parseArgs(['list', flag + '=beta'])).toThrow('--profile <name>');
+    }
+    expect(parseArgs(['sandbox', 'run', '--profile=beta', '--', 'tool', '--Profile', 'other'])).toEqual({
+      positional: ['sandbox', 'run', 'tool', '--Profile', 'other'], flags: { profile: 'beta' },
+    });
+    expect(parseArgs(['--profiler', 'cpu']).flags).toEqual({ profiler: 'cpu' });
+  });
+
   it('collects positional args', () => {
     expect(parseArgs(['call', 'twitter.x'])).toEqual({ positional: ['call', 'twitter.x'], flags: {} });
   });

@@ -6,6 +6,14 @@ const skill = readFileSync(new URL('../../skills/xapi/SKILL.md', import.meta.url
 const guide = readFileSync(new URL('../../skills/xapi/guides/sandbox.md', import.meta.url), 'utf8');
 
 describe('bundled xAPI Sandbox skill guide', () => {
+  it('distinguishes the CLI profile from the demo credentials', () => {
+    expect(skill).toContain('~/.xapi/profiles/<name>/');
+    expect(guide).toContain('XAPI_PROFILE');
+    expect(guide).toContain('the saved default');
+    expect(guide).toContain('XAPI_SANDBOX_KEY');
+    expect(guide).toContain('XAPI_AI_KEY');
+  });
+
   it('keeps the always-loaded skill concise and routes Sandbox tasks to the guide', () => {
     expect(skill.split('\n').length).toBeLessThan(500);
     expect(skill).toContain('Read `guides/sandbox.md` before creating a billable instance');

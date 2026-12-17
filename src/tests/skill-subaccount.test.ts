@@ -4,6 +4,20 @@ import { readFileSync } from 'node:fs';
 const read = (path: string) => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
 
 describe('Agent subaccount guidance', () => {
+  for (const skill of ['xapi', 'xapi-provider', 'xapi-workers']) {
+    it(`covers local profile management in the standalone ${skill} skill`, () => {
+      const guide = read(`skills/${skill}/SKILL.md`);
+      const name = guide.match(/`XAPI_PROFILE=([a-z0-9][a-z0-9_-]{0,63})`/)?.[1];
+      expect(name).toBeDefined();
+      for (const command of [
+        '--help', `add ${name}`, `add ${name} --replace`, 'list', 'show',
+        `show --profile ${name}`, 'default', `default ${name}`, 'default --clear', `remove ${name}`,
+      ]) {
+        expect(guide).toContain(`\`xapi-to profile ${command}\``);
+      }
+    });
+  }
+
   for (const file of ['SKILL.md', 'guides/ai.md', 'guides/sms.md']) {
     it(`distinguishes parent funding from standalone top-ups in ${file}`, () => {
       const guidance = read('skills/xapi/' + file).split('**Insufficient balance**')[1].split('\n\n')[0];

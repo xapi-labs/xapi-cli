@@ -1,8 +1,9 @@
 import { requestDeadline } from "./request-deadline.ts";
 import { conflictingWorkerSecretBinding } from "./workers-binding-validation.ts";
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { STATIC_APPLICATION_WORKER_SOURCE } from "./workers-framework-init.ts";
 import type { LoadedWorkerArtifact } from "./workers-artifact.ts";
 import {
@@ -50,21 +51,23 @@ function sanitizedBuildEnvironment(): NodeJS.ProcessEnv {
       ([name]) =>
         !/(?:^|_)(?:API_?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)(?:$|_)/i.test(
           name,
-        ) && name !== "XAPI_KEY",
+        ) && name !== "XAPI_KEY" && name !== "XAPI_PROFILE",
     ),
   );
 }
 
-export async function runWorkerProjectBuild(
+export function runWorkerProjectBuild(
   command: string,
   cwd: string,
   timeoutMs = BUILD_TIMEOUT_MS,
 ): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<void>((resolve, reject) => {
     const unix = process.platform !== "win32";
     const child = spawn(command, {
       cwd,
-      env: sanitizedBuildEnvironment(),
+      // HOME is still needed by build tools. A nested CLI must not silently
+      // pick up the user's saved default or legacy key from it.
+      env: { ...sanitizedBuildEnvironment(), XAPI_WORKER_BUILD: "1" },
       shell: true,
       // A separate group lets us signal only this build and its descendants.
       detached: unix,
@@ -99,7 +102,9 @@ export async function runWorkerProjectBuild(
       // leaving any existing caller signal handlers in control.
       if (cancelledBy && process.listenerCount(cancelledBy) === 0) {
         process.exitCode = cancelledBy === "SIGINT" ? 130 : 143;
-        process.kill(process.pid, cancelledBy);
+        // Let the rejected runner's caller release the build lock first.
+        const signal = cancelledBy;
+        queueMicrotask(() => process.kill(process.pid, signal));
       }
     };
     const signalGroup = (signal: "SIGTERM" | "SIGKILL") => {
@@ -290,6 +295,32 @@ export async function prepareWorkerProjectBundle(
   runner: WorkerProjectBuildRunner = runWorkerProjectBuild,
   timeoutMs = BUILD_TIMEOUT_MS,
 ): Promise<LoadedWorkerArtifact> {
-  await runner(project.config.build.command, project.rootDir, timeoutMs);
-  return loadWorkerProjectBundle(project, environment);
+  // The root may be read-only and builds frequently replace dist. Key the
+  // lock by directory identity, independent of path aliases and profiles.
+  const root = statSync(project.rootDir, { bigint: true });
+  const lock = resolve(process.platform === "win32" ? tmpdir() : "/tmp",
+    `.xapi-worker-build-${root.dev}-${root.ino}.lock`);
+  try {
+    mkdirSync(lock, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    throw new WorkerProjectBuildError(
+      "Worker build is busy. Wait for the build to finish or use a separate project copy. Check for running build processes before removing a stale lock.",
+      { lock, remoteChangesApplied: false },
+    );
+  }
+  let release = true;
+  try {
+    await runner(project.config.build.command, project.rootDir, timeoutMs);
+    return await loadWorkerProjectBundle(project, environment);
+  } catch (error) {
+    // A surviving child could still overwrite the next build.
+    if (error instanceof WorkerProjectBuildError && error.recovery.buildTermination === "unconfirmed") {
+      release = false;
+      error.recovery.lock = lock;
+    }
+    throw error;
+  } finally {
+    if (release) rmdirSync(lock);
+  }
 }

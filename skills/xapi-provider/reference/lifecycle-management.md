@@ -3,6 +3,13 @@
 The provider CLI manages a service through scoped `XAPI-KEY` routes internally.
 Use the commands here instead of constructing management requests yourself.
 
+If a write has an uncertain outcome, keep the same profile when checking it.
+For example, after importing with `--profile publishing`, run
+`xapi-to provider list --profile publishing`. After a revision update or submission,
+use `xapi-to provider review <service-id> --revision <revision-id> --profile publishing`.
+Check the intended service and revision before retrying. Never repeat a write
+just because another account shows no matching record.
+
 ## Service and revision states
 
 Creating a service with a non-empty `endpoints` list starts its v1 revision in
@@ -359,6 +366,12 @@ npx xapi-to provider rollback \
   <service-id> <major> --revision <published-revision-id> \
   --reason "Restore known-good behavior"
 ```
+
+After a 409, verify the same service and profile. Choose the intended live
+major before changing the default. Keep the original `--profile` on both
+`default-major` and `deprecate`, or keep the same process-level `XAPI_PROFILE`.
+For example, after a one-command override with `--profile publishing`, use
+`xapi-to provider default-major <service-id> <major> --profile publishing`.
 
 Changing the default major and taking a major out of or back into routing are
 separate operations:

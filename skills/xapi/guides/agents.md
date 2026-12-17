@@ -1,9 +1,101 @@
 # Agent subaccounts
 
-Use the scoped Agent key issued by the parent for the Agent's calls. Set
-`XAPI_KEY` privately or use `npx xapi-to config set apiKey=-` with stdin. Never
-give the Agent the parent's key. Check the key source with `config show` and
-the available balance with `balance`. A key limit can reduce the displayed
+## Manage local profiles
+
+A profile names an existing key. Saving it does not create an account or
+verify remote access. The CLI stores keys in plaintext under
+`~/.xapi/profiles/<name>/`. Agents sharing an OS user can read the same files.
+Use 1–64 lowercase letters, digits, underscores or hyphens, starting with a
+letter or digit. The names `con`, `prn`, `aux`, `nul`, `com1`–`com9` and
+`lpt1`–`lpt9` are reserved.
+
+Choose the requested operation. For add and replace, have the user enter
+one key at the hidden prompt or pipe it from a secret manager on stdin.
+Never put a key in an argument or ask the user to paste it into chat.
+
+| Command | Effect |
+| --- | --- |
+| `xapi-to profile add research` | Save a new name. Duplicate names fail. The default stays unchanged. |
+| `xapi-to profile list` | List local names, fingerprints and the shared default marker. Investigate unreadable entries before use. |
+| `xapi-to profile show` | Check the effective profile, key source and fingerprint for this process. |
+| `xapi-to profile show --profile research` | Check a one-command override without changing the saved default. |
+| `xapi-to profile add research --replace` | Replace an existing local key and clear its cached session. Verify the new fingerprint and update any expected fingerprint in the launcher. |
+| `xapi-to profile default` | Read the saved name, or `null` if unset, even when this process uses another key. |
+| `xapi-to profile default research` | Set an existing profile as the shared default for future commands. |
+| `xapi-to profile default --clear` | Clear the saved default. Selectors and environment keys still apply. Otherwise the CLI can use the legacy file if configured. |
+| `xapi-to profile remove research` | Delete the local key and cached session. Change or clear the default first if it names this profile. Removal does not revoke the remote key. |
+
+Use the name as a positional argument for add, remove and setting the default.
+Only `profile show` accepts `--profile` among management commands. With a profile
+selected, `config set` and `register` (even with `--force`) are blocked.
+
+If a new default takes precedence or another writer changes the file while
+`config set` waits for input, the save stops. Verify `xapi-to config show`
+and the expected fingerprint before retrying. A linked config.json keeps
+its link. Ordinary and linked files must be readable and writable, with
+a writable parent directory. Even `register --force` respects these checks.
+Agents with different homes can share a target and its adjacent `.xapi.lock`
+directory. If it is busy, coordinate with the other writer and verify the
+selected account before retrying. Never remove an active lock.
+Do not unlink a managed file or clear another agent's default to force a save.
+
+## Registration recovery
+
+If another writer changes the saved key, link target or active default
+during registration, even `--force` preserves the newer selection.
+When the CLI reports that the account was created but saving
+failed, do not register again. Check `xapi-to config show`. The recovery file
+is private and never selected automatically. With the user's approval,
+choose an unused profile name and redirect the reported file into stdin,
+for example `xapi-to profile add recovered < "$RECOVERY_FILE"`. Verify the
+new fingerprint with `xapi-to profile show --profile recovered` before
+removing the recovery file. Never display the key or paste it into chat.
+If the file could not be written, contact support with the account ID.
+
+## Select a key per agent
+
+Pin one profile-aware CLI executable. Older versions can ignore selectors.
+Unset `XAPI_KEY` and `XAPI_API_KEY` in the agent launcher. Either conflicts
+with `--profile` and `XAPI_PROFILE`. The flag overrides the environment profile.
+Without either selector the order is `XAPI_KEY`, `XAPI_API_KEY`, saved default,
+then `~/.xapi/config.json`. Do not switch a shared default between agents.
+
+Set `XAPI_PROFILE=research` for that agent and run `xapi-to profile show --format json`.
+Check `profile`, `source.profile` and `fingerprint` against the expected values
+before acting. For a one-command override, check `xapi-to profile show --profile research`
+before `xapi-to balance --profile research`. Keep the same key for receipt lookups.
+Repeat the original selector, e.g. `xapi-to usage <request-id> --profile research`
+or `xapi-to usage wait <request-id> --profile research`. A missing receipt
+does not justify retrying the original charge.
+
+Generate standalone examples with the same explicit selector to include a
+fingerprint check. Offline `call --code` skips the saved default. Run the
+example separately with `XAPI_PROFILE` unset and provide the matching
+`XAPI_KEY` through a private runtime secret. Regenerate after rotation.
+Stop on a mismatch, missing profile or error. If a profile changed during
+entry, check its identity again before retrying. Never fall back to another key.
+
+Use the exact flag `--profile`. Case variants and name/ID aliases such as
+`--Profile` and `--profile-id` fail before a request. A profile name resolves
+again on each invocation. Recheck its fingerprint after a rotation or if
+someone else might have updated it between steps.
+
+If clearing the cached session fails, the CLI leaves the saved key unchanged.
+Check the current fingerprint and resolve the local cache problem before
+retrying a rotation or removal. After removal, unrelated files can remain
+in the local directory. Only directories with a configuration file appear
+in the list. In `profile list --format table`, unreadable
+entries show an error alongside the healthy entries' fingerprints.
+
+## Funding and access
+
+Use the scoped Agent key issued by the parent for the Agent's calls. For
+single-key use without a profile, set `XAPI_KEY` privately or use
+`npx xapi-to config set apiKey=-` with stdin. Never
+give the Agent the parent's key. Reuse the same selector when checking the
+key source and balance, for example `config show --profile research` and
+`balance --profile research`. Parallel processes sharing a saved key in the
+same profile and API host can reuse one login. A key limit can reduce the displayed
 amount. Only the key used for the call can read its finalized receipt with
 `npx xapi-to usage <request-id>`. A permissions error calls for checking the
 key's scopes, resource selection and IP allowlist with the parent.

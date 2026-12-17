@@ -9,7 +9,7 @@ import { join } from 'path';
 import * as client from '../client.ts';
 import * as config from '../config.ts';
 import * as format from '../format.ts';
-import { dropSession, sessionToken } from '../session.ts';
+import { sessionToken } from '../session.ts';
 import { balance } from '../commands/balance.ts';
 
 const jwt = (expSeconds: number) =>
@@ -48,18 +48,16 @@ describe('session reuse', () => {
     expect(readFileSync(join(dir, 'session.json'), 'utf8')).not.toContain('sk-a');
   });
 
-  it('logs in again within a minute of expiry, for another key, or after a drop', async () => {
+  it('logs in again within a minute of expiry, for another key, or after rejection', async () => {
     loginSpy.mockResolvedValueOnce({ accessToken: jwt(Math.floor(Date.now() / 1000) + 30), user: {} });
     await sessionToken('sk-a', 'api.xapi.to');
     await sessionToken('sk-a', 'api.xapi.to');
     expect(loginSpy).toHaveBeenCalledTimes(2);
 
-    await sessionToken('sk-b', 'api.xapi.to');
+    const rejected = await sessionToken('sk-b', 'api.xapi.to');
     expect(loginSpy).toHaveBeenCalledTimes(3);
 
-    dropSession('sk-b', 'api.xapi.to');
-    expect(existsSync(join(dir, 'session.json'))).toBe(false);
-    await sessionToken('sk-b', 'api.xapi.to');
+    await sessionToken('sk-b', 'api.xapi.to', rejected);
     expect(loginSpy).toHaveBeenCalledTimes(4);
   });
 
@@ -69,6 +67,18 @@ describe('session reuse', () => {
     await sessionToken('sk-env', 'api.xapi.to');
     expect(loginSpy).toHaveBeenCalledTimes(2);
     expect(existsSync(join(dir, 'session.json'))).toBe(false);
+  });
+
+  it('releases the login slot when the owner fails so a waiter can retry', async () => {
+    const gate = Promise.withResolvers<never>();
+    loginSpy.mockReturnValueOnce(gate.promise);
+    const first = sessionToken('sk-a', 'api.xapi.to');
+    const second = sessionToken('sk-a', 'api.xapi.to');
+    expect(loginSpy).toHaveBeenCalledTimes(1);
+    gate.reject(new Error('login failed'));
+    await expect(first).rejects.toThrow('login failed');
+    expect(await second).toBeTruthy();
+    expect(loginSpy).toHaveBeenCalledTimes(2);
   });
 
   it('balance retries once with a fresh login when the reused session is rejected', async () => {

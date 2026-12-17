@@ -52,7 +52,21 @@ lifecycle reduces orphan risk and returns one machine-readable JSON result.
 
 ## Authentication and gateway selection
 
-The CLI reads `XAPI_KEY`, then `XAPI_API_KEY`, then `~/.xapi/config.json`.
+Use the same [local profile](agents.md) for the entire Sandbox lifecycle,
+including cleanup. Unset `XAPI_KEY` and `XAPI_API_KEY` before selecting a
+profile. Either direct key conflicts with both selectors. The `--profile`
+flag overrides `XAPI_PROFILE`. With neither selector, the CLI checks
+`XAPI_KEY`, `XAPI_API_KEY`, the saved default, then `~/.xapi/config.json`.
+Verify the expected name, source and fingerprint with `profile show`.
+For the multi-command examples below, keep `XAPI_PROFILE` exported in the
+same shell through cleanup or pass the same `--profile` to every command.
+An override on create alone does not carry over to the next invocation.
+
+The standalone `demo:sandbox` uses `XAPI_SANDBOX_KEY` or `XAPI_TEST_API_KEY`
+for Sandbox requests, including its CLI child. Its model section requires
+`XAPI_AI_KEY` when a profile is selected or a saved default exists. The
+SDK example uses the CLI selection rules for its general key and accepts
+dedicated Sandbox and AI keys for the respective services.
 Do not print, interpolate into a URL, or pass the key inside the remote command.
 The CLI sends Sandbox credentials only to `*.xapi.to` or localhost.
 
@@ -832,7 +846,13 @@ the expected page marker, not merely a returned Quick Tunnel hostname.
 `SIGTERM` by attempting termination before it exits. `SIGKILL`, machine loss, or
 a network partition cannot run local cleanup.
 
-After an uncertain interruption:
+After an uncertain interruption, use the recovery commands from stderr
+with the same verified CLI. Retain the original `--profile`, `--host` and
+`--provider` when present. Without a recorded instance ID, use the supplied
+history command and reconcile against the original request before retrying.
+If you have to reconstruct the commands, check the original key fingerprint
+and routing first. For example, with the original profile and gateway
+exported in the shell, use the following checks.
 
 ```bash
 npx xapi-to sandbox list --format table

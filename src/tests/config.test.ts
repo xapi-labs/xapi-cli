@@ -35,11 +35,17 @@ describe('config commands', () => {
   });
 
   describe('configSet', () => {
+    let target: ReturnType<typeof spyOn>;
+    beforeEach(() => {
+      target = spyOn(config, 'configWriteTarget').mockReturnValue({ file: 'config.json', version: undefined });
+    });
+    afterEach(() => { target.mockRestore(); });
+
     it('saves apiKey and reports that the file key is effective', async () => {
       const spy = spyOn(config, 'saveConfig').mockImplementation(() => {});
       const sourceSpy = spyOn(config, 'getApiKeySource').mockReturnValue('none');
       await configSet(['apiKey=sk-abc123'], {});
-      expect(spy).toHaveBeenCalledWith({ apiKey: 'sk-abc123' });
+      expect(spy).toHaveBeenCalledWith({ apiKey: 'sk-abc123' }, expect.objectContaining({ file: expect.any(String) }));
       expect(outputSpy).toHaveBeenCalledWith({
         ok: true,
         updated: ['apiKey'],
@@ -88,7 +94,7 @@ describe('config commands', () => {
       const readSpy = spyOn(fs, 'readFileSync').mockReturnValue('sk-from-stdin\n' as any);
       await configSet(['apiKey=-'], {});
       expect(readSpy).toHaveBeenCalledWith(0, 'utf-8');
-      expect(saveSpy).toHaveBeenCalledWith({ apiKey: 'sk-from-stdin' });
+      expect(saveSpy).toHaveBeenCalledWith({ apiKey: 'sk-from-stdin' }, expect.objectContaining({ file: expect.any(String) }));
       saveSpy.mockRestore();
       readSpy.mockRestore();
     });

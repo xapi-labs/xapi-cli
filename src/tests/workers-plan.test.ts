@@ -260,6 +260,9 @@ describe("workers plan", () => {
         getWorkerVariableState: async () => ({ environment: "preview", activeDeploymentId: null, exists: false, variables: [] }),
         listWorkers: async () => {
           events.push("read-live-state");
+          // A second build finishes during the remote read. The plan must
+          // describe the first build that push actually has in memory.
+          writeFileSync(join(root, "dist/worker.mjs"), "export default {fetch(){return new Response('other')}};");
           return [];
         },
         getWorker: unexpected("getWorker"),

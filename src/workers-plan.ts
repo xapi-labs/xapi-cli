@@ -1,3 +1,4 @@
+import { workerCli } from "./workers-follow-up.ts";
 import { planWorkerNativeEvents, type NativeEventClient } from "./workers-native-events.ts";
 import { planWorkerVariables, readWorkerVariableState, workerVariableDeclaration, workerArtifactBindingNames, type WorkerVariableDecision, type WorkerVariableDeclaration, type WorkerVariableMetadata } from "./workers-variable-plan.ts";
 import { nativeDeploymentPlan, publicNativeDeploymentPlan, type NativeDeploymentPlan } from './workers-native-deployment.ts';
@@ -15,6 +16,7 @@ import {
   type WorkerProjectConfig,
   WorkerProjectConfigError,
   loadWorkerProject,
+  readWorkerProject,
   resolveWorkerProjectPath,
   workerEnvironmentContainers,
 } from "./workers-project.ts";
@@ -380,8 +382,8 @@ function compareResources(
         "resource",
         resource.bindingName,
         cancelledBeforeDispatch
-          ? `Previous creation was cancelled before provider dispatch. Retry the same binding: xapi workers resources create ${workerId || "<worker-id>"} --env ${environment} --type ${PUBLIC_RESOURCE_TYPES[resource.type]} --binding ${resource.bindingName}${resource.className ? ` --class-name '${resource.className}'` : ""}${resource.location ? ` --location ${resource.location}` : ""}${resource.readReplication ? ` --read-replication ${resource.readReplication}` : ""}; then rerun plan. Preserve the existing resource ID.`
-          : `Managed resource is ${status}; inspect xapi workers resources list ${workerId || "<worker-id>"} --env ${environment} and workers audit ${workerId || "<worker-id>"} before retrying. No resource will be recreated automatically.`,
+          ? `Previous creation was cancelled before provider dispatch. Retry the same binding: ${workerCli("resources create")} ${workerId || "<worker-id>"} --env ${environment} --type ${PUBLIC_RESOURCE_TYPES[resource.type]} --binding ${resource.bindingName}${resource.className ? ` --class-name '${resource.className}'` : ""}${resource.location ? ` --location ${resource.location}` : ""}${resource.readReplication ? ` --read-replication ${resource.readReplication}` : ""}; then rerun plan. Preserve the existing resource ID.`
+          : `Managed resource is ${status}; inspect ${workerCli("resources list")} ${workerId || "<worker-id>"} --env ${environment} and workers audit ${workerId || "<worker-id>"} before retrying. No resource will be recreated automatically.`,
         desiredState,
         { status, ...currentPlacement },
       );
@@ -476,7 +478,7 @@ function compareSecrets(
   return blocked;
 }
 
-async function localArtifact(project: LoadedWorkerProject, environment: "preview" | "production"): Promise<{
+async function localArtifact(project: LoadedWorkerProject, environment: "preview" | "production", built?: LoadedWorkerArtifact): Promise<{
   sha256?: string;
   sizeBytes?: number;
   configuration?: Record<string, unknown>;
@@ -488,7 +490,7 @@ async function localArtifact(project: LoadedWorkerProject, environment: "preview
     project.config.build.output,
     "build.output",
   );
-  if (!existsSync(path)) {
+  if (!built && !existsSync(path)) {
     const settings = readWranglerDeploymentSettings(project, environment);
     return { variables: workerVariableDeclaration({
       vars: readWranglerPublicVars(project, environment) as Record<string, unknown> | undefined,
@@ -496,7 +498,7 @@ async function localArtifact(project: LoadedWorkerProject, environment: "preview
     }, workerArtifactBindingNames({ assets: settings.assets, versionMetadata: settings.versionMetadata })) };
   }
   try {
-    const artifact = await loadWorkerProjectBundle(project, environment);
+    const artifact = built ?? await loadWorkerProjectBundle(project, environment);
     return {
       sha256: artifact.contentSha256,
       sizeBytes: artifact.sizeBytes,
@@ -751,6 +753,7 @@ function planCostImpact(
 
 export async function createWorkerPlan(
   options: CreateWorkerPlanOptions,
+  built?: LoadedWorkerArtifact,
 ): Promise<WorkerDeploymentPlan> {
   const project = loadWorkerProject(options.cwd, options.configPath);
   validatePlanInputs(project);
@@ -945,7 +948,7 @@ export async function createWorkerPlan(
       });
     }
   }
-  const local = await localArtifact(project, options.environment);
+  const local = await localArtifact(project, options.environment, built);
   const variables = local.variables ? planWorkerVariables(local.variables, remoteVariables, [
     ...desired.resources.map(resource => resource.bindingName),
     ...desired.secrets,
@@ -1036,8 +1039,7 @@ export async function createWorkerPlan(
 export async function prepareWorkerPlan(
   options: PrepareWorkerPlanOptions,
 ): Promise<PreparedWorkerPlan> {
-  const project = loadWorkerProject(options.cwd, options.configPath);
-  const configContent = readFileSync(project.configPath, "utf8");
+  const { project, content: configContent } = readWorkerProject(options.cwd, options.configPath);
   validatePlanInputs(project);
   const bundle = await prepareWorkerProjectBundle(
     project,
@@ -1046,7 +1048,8 @@ export async function prepareWorkerPlan(
     options.buildTimeoutMs,
   );
   const nativePlan = nativeDeploymentPlan(project, options.environment);
-  const plan = await createWorkerPlan(options);
+  // A later build can replace dist while we wait for remote state.
+  const plan = await createWorkerPlan(options, bundle);
   if (readFileSync(project.configPath, "utf8") !== configContent)
     throw new WorkerProjectBuildError("Project configuration changed while planning; rerun the plan", { remoteChangesApplied: false });
   if (JSON.stringify(plan.nativeSteps) !== JSON.stringify(publicNativeDeploymentPlan(nativePlan)))

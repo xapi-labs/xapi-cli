@@ -1,3 +1,4 @@
+import { workerCli } from "./workers-follow-up.ts";
 type RecordValue = Record<string, unknown>;
 
 export interface WorkerGuidanceTarget {
@@ -30,9 +31,9 @@ export function workerReadOnlyFollowups(target: WorkerGuidanceTarget): string[] 
   }
   const args = `${shellArgument(workerId)} --env ${environment}`;
   return [
-    `xapi workers billing lifecycle ${args}`,
-    `xapi workers retention show ${args}`,
-    `xapi workers inspect ${args}`,
+    `${workerCli("billing lifecycle")} ${args}`,
+    `${workerCli("retention show")} ${args}`,
+    `${workerCli("inspect")} ${args}`,
   ];
 }
 

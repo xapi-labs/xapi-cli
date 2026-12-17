@@ -123,6 +123,16 @@ describe('sandbox commands', () => {
     expect(errSpy).toHaveBeenCalledWith('--gpu-model requires --gpu-count (or requirements.gpu.count)');
   });
 
+  it('keeps the selected profile, gateway and provider when creation returns no ID', async () => {
+    const profileSpy = spyOn(config, 'selectedProfileName').mockReturnValue('beta');
+    const createSpy = spyOn(sandboxClient, 'sandboxCreate').mockRejectedValue(new Error('timeout'));
+    spies.push(profileSpy, createSpy);
+    await expect(sandboxCreate([], { provider: 'daytona', 'quote-id': 'q' })).rejects.toThrow('err called');
+    expect(errSpy.mock.calls[0]?.[1]?.recovery?.reconcile).toBe(
+      'xapi-to sandbox history --state ACTIVE --page-size 100 --profile beta --host https://sandbox.test.xapi.to --provider daytona',
+    );
+  });
+
   it('create enforces --max-hourly-usd through a quote instead of ignoring it', async () => {
     const quoteSpy = spyOn(sandboxClient, 'sandboxQuote').mockResolvedValue({ quoteId: 'quote-capped' });
     const createSpy = spyOn(sandboxClient, 'sandboxCreate').mockResolvedValue({
@@ -169,8 +179,8 @@ describe('sandbox commands', () => {
       observedState: 'RUNNING',
       clientIdempotencyKey: 'stable-create-key',
       recovery: expect.objectContaining({
-        inspect: 'xapi-to sandbox get box-recover',
-        terminate: 'xapi-to sandbox terminate box-recover',
+        inspect: 'xapi-to sandbox get box-recover --host https://sandbox.test.xapi.to',
+        terminate: 'xapi-to sandbox terminate box-recover --host https://sandbox.test.xapi.to',
       }),
     }));
   });

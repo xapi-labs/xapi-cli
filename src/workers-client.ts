@@ -1,3 +1,4 @@
+import { workerCli } from "./workers-follow-up.ts";
 import { request, uploadRequest, RequestTimeoutError } from "./client.ts";
 import { MAX_WORKER_JSON_BYTES, workerArtifactNeedsMultipart, workerArtifactMultipart, type WorkerArtifactUploadRequest } from "./workers-artifact.ts";
 import { HttpError } from "./client.ts";
@@ -64,7 +65,7 @@ export async function workerRetention(options: WorkersClientOptions, id: string,
   } catch (error) {
     if (lifecycleAction) {
       const unknown = unknownWriteError(error, 'Worker retention action',
-        `xapi workers retention show ${id} --env ${environment} --format json`);
+        `${workerCli("retention show")} ${id} --env ${environment} --format json`);
       if (unknown) throw unknown;
     }
     throw error;
@@ -326,7 +327,7 @@ export async function deleteWorker(options: WorkersClientOptions, id: string) {
       headers: headers(options),
     }, 120_000, 0);
   } catch (error) {
-    const unknown = unknownWriteError(error, 'Worker deletion', `xapi workers get ${id} --format json`);
+    const unknown = unknownWriteError(error, 'Worker deletion', `${workerCli("get")} ${id} --format json`);
     if (unknown) throw unknown;
     throw error;
   }

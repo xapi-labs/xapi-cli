@@ -31,6 +31,8 @@
 
 import * as actionCmds from './commands/action.ts';
 import * as cfgCmds from './commands/config.ts';
+import { profile } from './commands/profile.ts';
+import { selectProfile } from './config.ts';
 const { CONFIG_HELP } = cfgCmds;
 import * as regCmds from './commands/register.ts';
 import * as topupCmds from './commands/topup.ts';
@@ -136,6 +138,7 @@ COMMANDS
 
   health                            Check backend connectivity
 
+  profile add|list|show|remove|default   Manage named local keys (profile --help)
   config show                       Show current config
   config set apiKey=<key>           Save API key to ~/.xapi/config.json
   config health                     Check backend connectivity (alias: xapi-to health)
@@ -149,11 +152,13 @@ AGENT SUBACCOUNTS
   Zero cost does not prove a preview. Check the calling key's logs in the console.
 
 GLOBAL FLAGS
+  --profile <name>                  Use one saved key for this command
   --format json|pretty|table        Output format (default: json)
   --help                            Show help (use with a command for details, e.g. xapi-to get --help)
 
 ENV VARS
-  XAPI_KEY          API key (highest precedence; header: XAPI-Key)
+  XAPI_PROFILE      Select a saved profile for this process
+  XAPI_KEY          API key (conflicts with --profile and XAPI_PROFILE)
   XAPI_API_KEY      Compatible API key alias
   XAPI_ACTION_HOST   Action service host (default: action.xapi.to)
   XAPI_API_HOST      Auth/account service host (default: api.xapi.to)
@@ -181,7 +186,9 @@ EXAMPLES
   xapi-to workers list --format table
   xapi-to categories
   xapi-to services --format table
-  xapi-to config set apiKey=xapi_abc123
+  xapi-to profile add research
+  xapi-to balance --profile research
+  xapi-to config set apiKey=-
   xapi-to earnings
   xapi-to usage c7fe24d5-e1d4-4bc1-a9bb-e16df8ab93b0
   xapi-to usage wait c7fe24d5-e1d4-4bc1-a9bb-e16df8ab93b0 --timeout 1m
@@ -229,6 +236,23 @@ async function main() {
 
   if ('preview' in flags && !['list', 'search', 'categories', 'services', 'get', 'get-batch', 'call'].includes(cmd)) {
     err('--preview is only available for Action commands', 'It cannot simulate account changes or transfers.');
+  }
+
+  try {
+    if (cmd === 'profile') return await profile(rest, flags);
+    const localOnly = (cmd === 'call' && flags.code) ||
+      (cmd === 'workers' && (rest[0] === 'templates' || rest[0] === 'init' ||
+        (rest[0] === 'resources' && ['add', 'update', 'remove'].includes(rest[1])) ||
+        (rest[0] === 'plan' && flags.local === 'true') ||
+        (rest[0] === 'd1' && rest[1] === 'migrations' && rest[2] === 'plan')));
+    // Local operations need no implicit key. Still validate an explicit
+    // selection, including the name used in generated Worker commands.
+    if (!flags.help && (!localOnly || flags.profile !== undefined || process.env.XAPI_PROFILE !== undefined)) {
+      selectProfile(flags.profile);
+    }
+    delete flags.profile;
+  } catch (error) {
+    err(error instanceof Error ? error.message : 'Unable to select profile');
   }
 
   switch (cmd) {
