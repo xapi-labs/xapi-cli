@@ -85,6 +85,20 @@ host settings first. `--env preview` does not select the test platform hosts.
 
 Do not send the key directly to Cloudflare or any non-xAPI host. xAPI owns the Cloudflare account and API token.
 
+## Insufficient balance
+
+Check the balance under the original profile. If unsure who owns the key,
+confirm with the issuer first. `VIRTUAL` alone is ambiguous. For an Agent
+subaccount, ask the parent to check the key limit and fund it in
+**Console → Agents**. Never generate a payment link for a subaccount.
+Only eligible standalone accounts can [top up directly](../SKILL.md#account-management).
+
+Funding alone does not resume a suspended Worker. Keep the same Worker ID,
+`--env` and profile (`XAPI_PROFILE` or repeat `--profile`). Inspect
+`workers retention show` first. Only run `workers retention resume` for
+confirmed financial retention when funds are sufficient and the user has
+authorized recovery. Verify the result before retrying any write.
+
 ## Prefer the project workflow
 
 For a normal application or Agent, use the project commands instead of manually
