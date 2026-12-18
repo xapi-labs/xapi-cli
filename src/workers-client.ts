@@ -768,11 +768,19 @@ export function deleteWorkerSecret(
   );
 }
 
+/** Remote D1 ledger: applied names with recorded hashes, and names whose attempt is still open. */
+export function listWorkerD1Migrations(options: WorkersClientOptions, id: string, environment: string,
+  resourceId: string, table: string) {
+  return request<unknown>(url(options, `/${encodeURIComponent(id)}/environments/${encodeURIComponent(environment)}/resources/${encodeURIComponent(resourceId)}/d1/migrations?table=${encodeURIComponent(table)}`), {
+    headers: headers(options),
+  }, 30_000, 2);
+}
+
 export function applyWorkerD1Migration(options: WorkersClientOptions, id: string, environment: string,
   resourceId: string, input: Record<string, unknown>) {
   return request<unknown>(url(options, `/${encodeURIComponent(id)}/environments/${encodeURIComponent(environment)}/resources/${encodeURIComponent(resourceId)}/d1/migrations`), {
     method: 'POST', headers: headers(options, true), body: JSON.stringify(input),
-  });
+  }, 90_000, 0);
 }
 
 /** Data export POSTs are deliberately never replayed, including descriptor requests. */

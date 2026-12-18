@@ -6,6 +6,21 @@ import { WorkerProjectConfigError } from './workers-project.ts';
 import { readWranglerNativeEvents } from './workers-wrangler-import.ts';
 
 type Row = Record<string, unknown>;
+const WRANGLER_CRON_NAME = /^Wrangler cron [a-f0-9]{16}$/;
+
+/** When a user pauses a Wrangler-declared cron by schedule ID, remind them that
+ * the config file remains the source of truth on the next push/promote. */
+export function wranglerCronPauseWarning(schedule: unknown): string | undefined {
+  if (!schedule || typeof schedule !== 'object' || Array.isArray(schedule)) return undefined;
+  const row = schedule as Record<string, unknown>;
+  if (row.handler !== 'scheduled' || typeof row.name !== 'string' || !WRANGLER_CRON_NAME.test(row.name)) {
+    return undefined;
+  }
+  const env = typeof row.environment === 'string' && row.environment ? row.environment.toLowerCase() : 'preview';
+  const cron = typeof row.cron === 'string' && row.cron ? row.cron : 'declared cron';
+  return `Note: "${row.name}" (${cron}, ${env}) is declared in Wrangler triggers.crons; the next push/promote will re-enable it unless removed from crons or overridden with env.${env}.triggers.crons = [].`;
+}
+
 export interface NativeEventClient {
   listWorkerResources(options: WorkersClientOptions, workerId: string, environment: string): Promise<unknown>;
   configureWorkerQueueConsumer?(options: WorkersClientOptions, workerId: string, environment: string, resourceId: string, input: Row): Promise<unknown>;
@@ -83,7 +98,9 @@ export async function planWorkerNativeEvents(
       changes.push({
         operation: current?.enabled === true ? 'NO_CHANGE' : current ? 'UPDATE' : 'CREATE',
         key: `cron:${cron}`,
-        message: 'UTC scheduled handler uses the backend scheduler and tracked run receipts',
+        message: current && current.enabled !== true
+          ? `Currently disabled; declared in Wrangler crons so deployment will re-enable it. Remove from crons or set env.${environment}.triggers.crons = [] to keep it off`
+          : 'UTC scheduled handler uses the backend scheduler and tracked run receipts',
         desired: { cron, handler: 'scheduled', timezone: 'UTC' },
         ...(current ? { current } : {}),
       });

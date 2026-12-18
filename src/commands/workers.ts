@@ -58,6 +58,7 @@ import {
 } from "../workers-inspect-output.ts";
 import { loadWorkerProject, WorkerProjectConfigError } from "../workers-project.ts";
 import { WorkerProjectBuildError } from "../workers-project-build.ts";
+import { wranglerCronPauseWarning } from "../workers-native-events.ts";
 import { planD1Migrations, publicD1MigrationPlan, applyD1Migrations, D1MigrationError } from "../workers-d1-migrations.ts";
 import { exportWorkerData, DataExportError } from '../workers-data-export.ts';
 
@@ -1684,14 +1685,17 @@ async function runWorkersCommand(
           err(
             `usage: xapi-to workers schedules ${action} <worker-id> <schedule-id>`,
           );
-        output(
-          await client.updateWorkerSchedule(
-            options(),
-            scheduleArgs[0],
-            scheduleArgs[1],
-            { enabled: action === "resume" },
-          ),
+        const updated = await client.updateWorkerSchedule(
+          options(),
+          scheduleArgs[0],
+          scheduleArgs[1],
+          { enabled: action === "resume" },
         );
+        if (action === "pause") {
+          const warning = wranglerCronPauseWarning(updated);
+          if (warning) console.error(warning);
+        }
+        output(updated);
         return;
       }
       if (action === "delete") {

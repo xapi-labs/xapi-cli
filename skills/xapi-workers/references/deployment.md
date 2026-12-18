@@ -468,22 +468,37 @@ with their SQL content and SHA256; use ordered filename prefixes. If the
 Wrangler config is generated, prepare that file beforehand: these commands do
 not run the application build.
 
-Plan reports local filenames and SHA256 values with `remoteStatus: NOT_CHECKED`.
-It does not identify which files are remotely pending or applied and needs no
-existing remote Worker. Apply takes its own local snapshot, requires `workerId`
-in the project configuration and an existing `ACTIVE` D1 binding in the target
-environment, and checks the remote ledger while executing files sequentially.
-Apply does not create resources or publish code. It uses normal Worker access
-permissions, with no administrator approval or `--yes` gate.
+Plan reports local filenames, SHA256 values, sizes, and statement counts with
+`remoteStatus: NOT_CHECKED`, and rejects any single SQL statement exceeding
+Cloudflare D1's 100 KB per-statement limit before any remote call. It does not
+identify which files are remotely pending or applied and needs no existing remote
+Worker. Apply takes its own local snapshot, requires `workerId` in the project
+configuration and an existing `ACTIVE` D1 binding in the target environment, and
+checks the remote ledger while executing files sequentially. Apply does not
+create resources or publish code. It uses normal Worker access permissions, with
+no administrator approval or `--yes` gate.
+
+Apply first reads the remote ledger once (`remoteLedger: CHECKED`) and sends
+only files that still need the backend: a file already recorded with the same
+SHA256, or a legacy Wrangler row, is reported `ALREADY_APPLIED` without a
+request (`skipped` counts them); a changed file or one whose earlier attempt is
+still open is sent so the backend can answer it. Against a backend without the
+ledger route the result says `remoteLedger: UNAVAILABLE` and every file is sent.
+A dropped connection, timeout or 408/429/502/503/504 is resent up to three
+times, and a conflict saying another write on this database or this file's
+earlier attempt is still running is waited out for up to two minutes; the
+backend reads its ledger before any SQL, so a resend never runs SQL twice. A
+receipt that needed resends carries `retries`.
 
 Require `APPLIED` or `ALREADY_APPLIED` and `remote: true` for each successful
 receipt. An existing database or table does not establish that local migrations
 were applied. A legacy Wrangler ledger entry returned with `sha256: null` does
 not verify its original SQL against the local file. On any failure, later files
 stop; retain completed receipts and the failed filename. Completed SQL is not
-rolled back. A timeout or lost response is an unknown outcome: inspect the
-error and remote ledger before an explicit retry; never automatically replay
-uncertain SQL or clear data/ledger entries to force progress.
+rolled back. When resends are exhausted the outcome of that file is unknown:
+inspect the error and remote ledger before an explicit retry; never clear
+data/ledger entries to force progress. `d1_migration_result_unconfirmed` is
+never resent automatically.
 
 For an existing `ACTIVE` D1 binding, apply needed, compatible schema changes before
 push or promotion. For a new project, prefer precreating the binding with
@@ -549,7 +564,7 @@ configuration acceptance alone is not evidence of future timer delivery.
 
 Queue consumer omission preserves the existing consumer and Queue messages. To stop Worker delivery, first run `workers resources queue-consumer disable` for the owned Queue, then remove its Wrangler declaration. This follows [Cloudflare's explicit consumer-removal workflow](https://developers.cloudflare.com/queues/reference/how-queues-works/). Declaring a consumer configures it after confirmed code activation; check its receipt. Storage can remain billable without a consumer.
 
-Cron uses [Wrangler's update intent](https://developers.cloudflare.com/workers/configuration/cron-triggers/): omitted `triggers` or `crons` preserves current triggers; an explicit `crons` array synchronizes this project's CLI-owned scheduled-handler triggers in the selected environment, and `crons: []` clears them. Independently created platform HTTP schedules remain unchanged. Do not treat Queue omission as Cron removal intent.
+Cron uses [Wrangler's update intent](https://developers.cloudflare.com/workers/configuration/cron-triggers/): omitted `triggers` or `crons` preserves current triggers; an explicit `crons` array synchronizes this project's CLI-owned scheduled-handler triggers in the selected environment, re-enabling declared ones paused by ID, and `crons: []` disables them. See [per-environment crons](resources.md#native-queue-and-scheduled-handlers). Independently created platform HTTP schedules remain unchanged. Do not treat Queue omission as Cron removal intent.
 
 These are platform mappings over the existing metered Dispatcher path, not direct namespace native trigger registrations. Scheduler waiting is currently at most 120 seconds; existing Dispatcher CPU/subrequest limits still apply. Configuration probes require the signed adapter and real handlers; an HTML 200 is not readiness.
 
