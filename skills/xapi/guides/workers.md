@@ -38,6 +38,10 @@ funding freeze. Read `deployments[].containerRollout` from `workers get --format
 recorded configuration progress; do not resubmit a deployment because native
 confirmation is pending. Seven-day preservation covers code/configuration and
 native persistent resources, not automatic recovery of ephemeral disk files.
+Deployments and rollbacks request async acceptance (`Prefer: respond-async`) and
+poll `GET /api/v1/workers/:id/deployments/:deploymentId` with progressive backoff
+(up to 15 minutes by default, configurable via `XAPI_DEPLOYMENT_TIMEOUT_MS`),
+so large static-asset uploads do not fail on 60s gateway timeouts.
 
 Use this guide when the user wants to deploy an API, Webhook, Chat endpoint, scheduled JavaScript task, or persistent Agent to xAPI-managed Cloudflare Workers for Platforms.
 
@@ -491,9 +495,11 @@ xapi workers rollback --env production --deployment <deployment-id>
 ```
 
 Rollback restores the selected code Artifact, compatibility settings, and Container configuration. A historical deployment can use the same Artifact with a different Container configuration.
-It does **not** restore or migrate KV, D1, R2, Durable Objects, Queues, Workflows,
-schedule state, or Secret values. Inspect application data compatibility before
+It does **not** restore or migrate KV, D1, R2, Durable Objects, Queues, Queue Consumers, Workflows,
+schedule state, or Secret values. Rollback passes `expectedActiveDeploymentId` so a concurrent release rejects a stale plan (`409`), and reconciles uncertain `5xx`/transport failures by idempotency key without replaying. Inspect application data compatibility before
 confirming production rollback.
+
+When applying bulk Secrets (`workers secrets apply <worker-id> --env ENV --env-file .env [--delete NAME]`), the CLI first reads live Secret names and shows a value-free ADD / UPDATE / DELETE plan (use `--dry-run` to inspect with zero writes; non-interactive/CI runs require `--yes`).
 
 For CI, provide a least-privilege key scoped to the selected Worker and keep
 both host and key explicit. This example uses a direct key and requires
@@ -759,7 +765,7 @@ npx xapi-to workers schedules pause <worker-id> <schedule-id>
 npx xapi-to workers schedules resume <worker-id> <schedule-id>
 ```
 
-An immediate run exercises the same lease, retry, audit, budget, and Worker route as a cron run. Use it as the release check before enabling production schedules. A schedule is persistent metadata; it does not mean a Worker process stays alive between requests.
+Pausing a schedule by ID stops manual platform HTTP schedules persistently, but Wrangler-declared `triggers.crons` remain config-driven: the next `push`/`promote` re-enables any declared cron unless you remove it or set `env.<env>.triggers.crons = []` (CLI `schedules pause` and `plan` remind you of this). An immediate run exercises the same lease, retry, audit, budget, and Worker route as a cron run. Use it as the release check before enabling production schedules. A schedule is persistent metadata; it does not mean a Worker process stays alive between requests.
 
 ### Encrypted Secrets
 
@@ -1002,3 +1008,23 @@ progress. Read [the export workflow](../../xapi-workers/references/resources.md#
 for manifests and recovery. Local key safety does not establish native CF key
 support. Imports are outside this feature; optional Container scripts/bridges are
 not required. Export completion does not establish migration completion.
+
+### D1 Time Travel (point-in-time restore)
+
+For production-version managed D1 databases, inspect bookmarks with
+`xapi workers d1 time-travel info [worker-id] --env preview|production --binding DB [--timestamp ISO|UNIX]`
+(`workers:read`) and restore with
+`xapi workers d1 time-travel restore [worker-id] --env preview|production --binding DB (--bookmark BM | --timestamp ISO|UNIX) [--yes]`
+(`workers:write`). When `workers d1 migrations apply` has pending SQL files, it
+captures a pre-migration bookmark before the first pending file and includes a
+ready-to-run `restoreCommand` in both success and failure receipts (no bookmark
+request is made when all files are already applied, and older backends returning
+404 degrade cleanly).
+
+Restore overwrites the D1 database in place, cancels in-flight queries, retains
+at most 30 days of history, does **not** roll back Worker code or Secrets, cannot
+recover a deleted D1 resource, and is mutually exclusive with active D1
+migrations and `PENDING` D1 data exports. Record the returned `previousBookmark`
+and `undoCommand` so a restore can itself be reverted, and recheck
+`xapi workers d1 migrations plan` afterward. See
+[D1 Time Travel](../../xapi-workers/references/resources.md#d1-time-travel-point-in-time-restore).

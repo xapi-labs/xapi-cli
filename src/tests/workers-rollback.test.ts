@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RequestTimeoutError } from "../client.ts";
+import { HttpError, RequestTimeoutError } from "../client.ts";
 import {
   type RollbackClient,
   createWorkerRollbackPlan,
@@ -308,6 +308,66 @@ test.each([
   const second=await rollbackWorkerProject(options);
   expect(platform.calls.rollback).toBe(2);
   expect(platform.rollbackInputs[0].idempotencyKey).not.toBe(platform.rollbackInputs[1].idempotencyKey);
+  expect(platform.rollbackInputs[0].expectedActiveDeploymentId).toBe('production-current');
+  expect(platform.rollbackInputs[1].expectedActiveDeploymentId).toBe('production-new-v2');
   expect(second.deployment.id).not.toBe(first.deployment.id);
   expect(second.deployment.artifactId).toBe('artifact-previous');
+ });
+
+ test('rollback reconciles HTTP 500 via idempotency key and falls back if an older backend rejects expectedActiveDeploymentId', async () => {
+  const root = fixture();
+  const platform = fakePlatform();
+  const baseRollback = platform.client.rollbackWorker;
+  let injected500 = false;
+  platform.client.rollbackWorker = async (opts, id, env, input) => {
+    const created = await baseRollback(opts, id, env, input);
+    if (!injected500) {
+      injected500 = true;
+      throw new HttpError(500, 'internal server error after commit');
+    }
+    return created;
+  };
+  const reconciled = await rollbackWorkerProject({
+    cwd: root,
+    environment: 'production',
+    to: 'previous',
+    clientOptions: { apiHost: 'localhost:3003', apiKey: 'test-key' },
+    client: platform.client,
+    nonInteractive: true,
+    fetchPublic: (async () => Response.json({ ok: true })) as unknown as typeof fetch,
+    sleep: async () => undefined,
+  });
+  expect(reconciled.status).toBe('ACTIVE');
+  expect(reconciled.plan.warning).toContain('Queue Consumers');
+  expect(platform.calls.rollback).toBe(1);
+  expect(platform.rollbackInputs[0].expectedActiveDeploymentId).toBe('production-current');
+
+  // Legacy backend 400 validation rejection on expectedActiveDeploymentId falls back cleanly once.
+  const legacyRoot = fixture();
+  const legacyPlatform = fakePlatform();
+  const legacyBase = legacyPlatform.client.rollbackWorker;
+  legacyPlatform.client.rollbackWorker = async (opts, id, env, input) => {
+    if ('expectedActiveDeploymentId' in input) {
+      legacyPlatform.calls.rollback += 1;
+      legacyPlatform.rollbackInputs.push(input);
+      throw new HttpError(400, 'Bad Request', undefined, {
+        message: ['property expectedActiveDeploymentId should not exist'],
+      });
+    }
+    return legacyBase(opts, id, env, input);
+  };
+  const legacyResult = await rollbackWorkerProject({
+    cwd: legacyRoot,
+    environment: 'production',
+    to: 'previous',
+    clientOptions: { apiHost: 'localhost:3003', apiKey: 'test-key' },
+    client: legacyPlatform.client,
+    nonInteractive: true,
+    fetchPublic: (async () => Response.json({ ok: true })) as unknown as typeof fetch,
+    sleep: async () => undefined,
+  });
+  expect(legacyResult.status).toBe('ACTIVE');
+  expect(legacyPlatform.calls.rollback).toBe(2);
+  expect(legacyPlatform.rollbackInputs[0]).toHaveProperty('expectedActiveDeploymentId', 'production-current');
+  expect(legacyPlatform.rollbackInputs[1]).not.toHaveProperty('expectedActiveDeploymentId');
  });
