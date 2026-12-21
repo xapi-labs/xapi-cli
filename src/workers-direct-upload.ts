@@ -339,11 +339,13 @@ export async function uploadDirectWorkerArtifact(
   };
   try {
     signal.throwIfAborted();
+    // Narrowed W9: prepare-session is keyed by (workerId, idempotencyKey) and
+    // safely reuses the 15-minute session on transient 408/429/502/503/504/network errors.
     let page = await directRequest<UploadPage>(
       apiUrl,
       { method: 'POST', headers, body: JSON.stringify(prepared.input), signal },
       60_000,
-      0,
+      2,
     );
     const uploadId = page.uploadId;
     if (typeof uploadId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uploadId))

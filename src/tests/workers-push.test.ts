@@ -1757,3 +1757,33 @@ test("bootstrap handles Wrangler-only required Secrets before Artifact upload", 
   expect(platform.calls.deploy).toBe(0);
   expect(loadWorkerProject(root).config.workerId).toBe(workerId);
 });
+
+test("pushWorkerProject passes priorWorkerIds and never adopts an existing same-name Worker after a failed create", async () => {
+  const root = fixture();
+  const config = loadWorkerProject(root).config;
+  const preexisting = { id: workerId, name: config.worker.name, slug: config.worker.slug };
+  const platform = fakePlatform();
+  let listCount = 0;
+  platform.client.listWorkers = async () => {
+    listCount += 1;
+    // Plan sees no slug collision (race: another Worker with same name/slug appears before create)
+    return listCount === 1 ? [] : [preexisting];
+  };
+  platform.client.createWorker = async () => {
+    throw new HttpError(503, "creation result unavailable");
+  };
+  await expect(
+    pushWorkerProject({
+      cwd: root,
+      environment: "preview",
+      clientOptions: { apiHost: "localhost:3003", apiKey: "test-key" },
+      client: platform.client,
+      nonInteractive: true,
+      runBuild: async () => {
+        mkdirSync(join(root, "dist"), { recursive: true });
+        writeFileSync(join(root, "dist/worker.mjs"), "export default {fetch(){return new Response('ok')}}");
+      },
+    }),
+  ).rejects.toThrow("HTTP 503");
+  expect(loadWorkerProject(root).config.workerId).toBeUndefined();
+});
