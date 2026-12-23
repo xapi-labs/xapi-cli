@@ -90,6 +90,13 @@ For production, canonical `--provider daytona` and `--provider e2b` are mapped
 to the deployed `daytona-sandbox.sandbox.xapi.to` and
 `e2b-sandbox.sandbox.xapi.to` aliases; their test hosts remain
 `daytona.sandbox.test.xapi.to` and `e2b.sandbox.test.xapi.to`.
+With automatic selection, if the first provider cannot create the machine, xAPI
+confirms nothing was left behind and moves the same instance to the next matching
+provider. The instance ID stays the same and the price may change, up to the
+given price ceiling (or twice the first price when none is set). Read the final
+provider and price from the instance. Creates pinned to a provider, offering or
+quote never move.
+
 Available providers and capabilities can change, so inspect `offerings` rather
 than assuming a static capability matrix.
 
@@ -202,6 +209,11 @@ npx xapi-to sandbox exec "$box_id" --command 'npm test' --timeout 120
 npx xapi-to sandbox file read "$box_id" report.json --output ./report.json
 ```
 
+A foreground command may run 60 seconds by default and up to 3600 with
+`--timeout`. A timeout returns exit code 124. Use `--background` for longer
+work. RunPod stops every command after 25 seconds; start long work there with
+`nohup` and read its log file.
+
 Use a stable business `--idempotency-key` when the caller might repeat create
 after a lost response. Keep the same limits on a retried create: changing limits
 with the same key returns HTTP 409; numerically equivalent USD strings are
@@ -303,10 +315,22 @@ terminate instead of leaving the instance billing. The URL stops working after
 termination. Quick Tunnels are for previews; use a stable, supported named
 tunnel or application deployment for production traffic.
 
+Every provider has its own native features. List what this Sandbox offers, with
+a description, input schema and price for each, before calling one:
+
+```bash
+npx xapi-to sandbox offerings <offering-id>   # before creating
+npx xapi-to sandbox extension <id>            # on a running Sandbox
+npx xapi-to sandbox extension <id> <extension-id> --input '<json>'
+```
+
+A call that misses a required field is rejected before it reaches the provider,
+and the error includes the schema.
+
 Cloudflare extensions also expose managed process logs/readiness, persistent
 shell sessions, stateful Python/JavaScript/TypeScript code contexts, Git
 checkout, file-change cursors, bucket mounts, and R2 backup/restore. Inspect
-`capabilities.extensionIds` before calling them. A default idle reset starts a
+the extension list before calling them. A default idle reset starts a
 fresh container and does not retain files, processes, sessions, or interpreter
 state. `keepAlive` removes that idle cutoff but does not guarantee that platform
 maintenance can never restart the host. Use R2 backup or external storage for

@@ -47,7 +47,7 @@ describe('sandbox commands', () => {
 
   it('advertises every adapter-backed provider in the top-level help', () => {
     for (const provider of [
-      'daytona', 'cf-edge', 'e2b', 'runpod', 'runloop', 'modal',
+      'daytona', 'cf-edge', 'e2b', 'runpod', 'modal',
       'vc-sandbox', 'fly', 'blaxel', 'cubesandbox',
     ]) {
       expect(SANDBOX_HELP).toContain(provider);
@@ -226,6 +226,15 @@ describe('sandbox commands', () => {
       'runpod.connection_info',
       { input: { includePorts: true }, idempotencyKey: 'extension-key-1' },
     );
+  });
+
+  it('lists extensions without an ID and never invokes one', async () => {
+    const listSpy = spyOn(sandboxClient, 'sandboxExtensions').mockResolvedValue({ extensions: [] });
+    const extensionSpy = spyOn(sandboxClient, 'sandboxExtension').mockResolvedValue({});
+    spies.push(listSpy, extensionSpy);
+    await sandboxExtension(['box-1'], {});
+    expect(listSpy).toHaveBeenCalledWith(expect.any(Object), 'box-1');
+    expect(extensionSpy).not.toHaveBeenCalled();
   });
 
   it('downloads binary files using base64 without UTF-8 corruption', async () => {

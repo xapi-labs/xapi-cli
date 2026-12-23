@@ -19,7 +19,7 @@ QUICK START
   sandbox run -- <command...>       Positional shorthand after a bare --
 
 LIFECYCLE
-  offerings                         List available provider offerings
+  offerings [offering-id]           List offerings, or show one with its extensions
   quote                             Quote requirements without creating
   list                              List sandbox instances
   history                           Search paginated instance history
@@ -35,11 +35,11 @@ FILES, PORTS, AUDIT
   file read <id> <remote> [--output <local>]
   file list <id> [--path <remote>] [--depth N]
   port <id> <port>                  Get a public URL for a listening port
-  extension <id> <extension-id>     Invoke an offering-declared extension
+  extension <id> [extension-id]     List native extensions, or invoke one
   audit <id> [--kind operations|events|usageSegments|billingPeriods]
 
 SELECTION FLAGS
-  --provider auto|daytona|cf-edge|e2b|runpod|runloop|modal|vc-sandbox|fly|blaxel|cubesandbox
+  --provider auto|daytona|cf-edge|e2b|runpod|modal|vc-sandbox|fly|blaxel|cubesandbox
                                       Pin a provider gateway (default: auto)
   --capabilities exec,files,ports   Required capabilities
   --cpu N  --memory N  --volume N  Minimum resources
@@ -82,7 +82,7 @@ type SandboxCommand =
 
 const SANDBOX_COMMAND_HELP: Record<SandboxCommand, string> = {
   offerings: `USAGE
-  xapi-to sandbox offerings [--provider NAME] [--format json|pretty|table]
+  xapi-to sandbox offerings [offering-id] [--provider NAME] [--format json|pretty|table]
 
 Lists current resources, capabilities, lifecycle support, and hourly prices.
 This command does not create or bill an instance.`,
@@ -155,10 +155,12 @@ Binary local files are transferred as base64. --output never overwrites a file.`
 
 Returns the provider's temporary public URL for a listening instance port.`,
   extension: `USAGE
+  xapi-to sandbox extension <id>
   xapi-to sandbox extension <id> <extension-id> [--input <json>]
     [--idempotency-key KEY]
 
-Invoke only extension IDs declared by the selected offering.`,
+Without an extension ID, lists each extension of this Sandbox with its
+description, input schema and price.`,
   audit: `USAGE
   xapi-to sandbox audit <id> [--kind operations|events|usageSegments|billingPeriods]
     [--page N] [--page-size 1-100] [--format json|pretty|table]`,
@@ -553,7 +555,10 @@ export function sandboxResultExitCode(result: unknown): number | undefined {
 export async function sandboxOfferings(args: string[], flags: Record<string, string>) {
   help(flags, 'offerings');
   validateFlags(flags, 'offerings');
-  try { sandboxOutput('offerings', await sandbox.sandboxOfferings(sandboxOptions(flags)), flags); }
+  try {
+    if (args[0]) { output(await sandbox.sandboxOffering(sandboxOptions(flags), args[0]), flags.format as any); return; }
+    sandboxOutput('offerings', await sandbox.sandboxOfferings(sandboxOptions(flags)), flags);
+  }
   catch (error: any) { err('sandbox offerings failed', error.message); }
 }
 
@@ -776,9 +781,14 @@ export async function sandboxPort(args: string[], flags: Record<string, string>)
 export async function sandboxExtension(args: string[], flags: Record<string, string>) {
   help(flags, 'extension');
   validateFlags(flags, 'extension', ['input', 'idempotency-key']);
-  const id = instanceId(args, 'usage: xapi-to sandbox extension <id> <extension-id> --input <json>');
+  const id = instanceId(args, 'usage: xapi-to sandbox extension <id> [extension-id] [--input <json>]');
   const extensionId = args[1];
-  if (!extensionId) err('usage: xapi-to sandbox extension <id> <extension-id> --input <json>');
+  if (!extensionId) {
+    if (flagValue(flags, 'input')) err('--input needs an extension ID: xapi-to sandbox extension <id> <extension-id> --input <json>');
+    try { output(await sandbox.sandboxExtensions(sandboxOptions(flags), id), flags.format as any); }
+    catch (error: any) { err('sandbox extension list failed', error.message); }
+    return;
+  }
   if (!/^[a-z0-9][a-z0-9._-]{0,119}$/i.test(extensionId)) err('invalid Sandbox extension id');
   const input = flagValue(flags, 'input') ? jsonObject(flagValue(flags, 'input')!, 'input') : {};
   const clientIdempotencyKey = flagValue(flags, 'idempotency-key')

@@ -284,8 +284,8 @@ async function run() {
     }
   });
 
-  await scenario('3. CI 复现与自动修复', ['runloop'], async () => oneShot(
-    'runloop',
+  await scenario('3. CI 复现与自动修复', ['e2b'], async () => oneShot(
+    'e2b',
     "mkdir -p ci-demo; printf 'broken\\n' > ci-demo/status; sed -i.bak 's/broken/fixed/' ci-demo/status 2>/dev/null || sed -i 's/broken/fixed/' ci-demo/status; grep -q fixed ci-demo/status && echo CI_REPAIR_OK",
     'CI_REPAIR_OK', 0.30,
   ));

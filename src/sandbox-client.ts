@@ -142,6 +142,9 @@ async function sandboxRequest<T>(
 export const sandboxOfferings = (opts: SandboxClientOptions) =>
   sandboxRequest<unknown[]>(opts, '/v1/offerings');
 
+export const sandboxOffering = (opts: SandboxClientOptions, id: string) =>
+  sandboxRequest<any>(opts, `/v1/offerings/${encodeURIComponent(id)}`);
+
 export const sandboxQuote = (
   opts: SandboxClientOptions,
   body: Record<string, unknown>,
@@ -222,6 +225,9 @@ export const sandboxFileList = (
 
 export const sandboxPort = (opts: SandboxClientOptions, id: string, port: number) =>
   sandboxRequest<any>(opts, `/v1/sandboxes/${encodeURIComponent(id)}/ports/${port}`);
+
+export const sandboxExtensions = (opts: SandboxClientOptions, id: string) =>
+  sandboxRequest<any>(opts, `/v1/sandboxes/${encodeURIComponent(id)}/extensions`);
 
 export const sandboxExtension = (
   opts: SandboxClientOptions,
