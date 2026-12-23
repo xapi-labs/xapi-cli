@@ -28,7 +28,7 @@ describe('sandbox client', () => {
       exitCode: 0,
       stdout: '',
       stderr: '',
-      background: { sessionId: 'session-1', commandId: 'command-1' },
+      background: { commandId: 'cmd_000000000001' },
     }), {
       status: 201,
       headers: { 'content-type': 'application/json' },

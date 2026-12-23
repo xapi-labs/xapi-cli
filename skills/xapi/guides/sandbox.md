@@ -210,9 +210,9 @@ npx xapi-to sandbox file read "$box_id" report.json --output ./report.json
 ```
 
 A foreground command may run 60 seconds by default and up to 3600 with
-`--timeout`. A timeout returns exit code 124. Use `--background` for longer
-work. RunPod stops every command after 25 seconds; start long work there with
-`nohup` and read its log file.
+`--timeout`. A timeout returns exit code 124. RunPod stops every foreground
+command after 25 seconds. Use `--background` for longer work on any provider.
+Pass variables with `--env '{"NAME":"value"}'`.
 
 Use a stable business `--idempotency-key` when the caller might repeat create
 after a lost response. Keep the same limits on a retried create: changing limits
@@ -250,34 +250,37 @@ file. The CLI base64-encodes local input bytes so binary files survive transfer.
 
 ## Web preview and background processes
 
-For providers that declare both `backgroundExec` and `ports`, use the explicit
-provider-managed background command. Daytona needs this mode because deleting a
-foreground command session also kills shell-backgrounded child processes:
+Background commands work the same way on every provider. Do not use `nohup`, `&`
+or a provider extension for this:
 
 ```bash
-box_json="$(npx xapi-to sandbox create \
-  --provider daytona \
-  --capabilities exec,backgroundExec,ports \
-  --wait)"
+box_json="$(npx xapi-to sandbox create --capabilities exec,ports --wait)"
 box_id="$(printf '%s' "$box_json" | jq -r '.id')"
-port=25319
 
-cleanup() { npx xapi-to sandbox terminate "$box_id" --provider daytona || true; }
+cleanup() { npx xapi-to sandbox terminate "$box_id" || true; }
 trap cleanup EXIT INT TERM
 
-npx xapi-to sandbox exec "$box_id" --provider daytona --background --command \
-  "python3 -m http.server $port --bind 0.0.0.0"
-npx xapi-to sandbox port "$box_id" "$port" --provider daytona
+started="$(npx xapi-to sandbox exec "$box_id" --background --command \
+  'python3 -m http.server 8080 --bind 0.0.0.0')"
+command_id="$(printf '%s' "$started" | jq -r '.background.commandId')"
+npx xapi-to sandbox port "$box_id" 8080
+
+npx xapi-to sandbox ps "$box_id"                    # every background command
+npx xapi-to sandbox logs "$box_id" "$command_id"    # status, exit code, output
+npx xapi-to sandbox kill "$box_id" "$command_id"    # stops child processes too
 ```
 
-`--background` returning a session/command ID is only launch acknowledgement.
-Poll the public URL with bounded retries and verify an expected marker. If the
-port response contains `headers`, include them in external requests; they can
-carry a provider preview token. Do not emulate this mode with `nohup ... &` on
-an Offering that does not declare `backgroundExec`.
+For a long job, `logs --wait` polls until it ends and exits with its exit code.
+Status is `RUNNING`, `EXITED`, `KILLED`, or `LOST` when the machine restarted
+and the process is gone. Logs keep the last 64 KiB of each stream; write larger
+output to a file. A background command has no time limit unless `--timeout` is set.
 
-Cloudflare declares the standard background command surface and maps it to its
-native managed process API. Pin `cf-edge` only when the user explicitly wants
+A returned command ID is only launch acknowledgement. Poll the public URL with
+bounded retries and verify an expected marker. If the port response contains
+`headers`, include them in external requests; they can carry a provider preview
+token.
+
+Pin `cf-edge` only when the user explicitly wants
 Cloudflare. For a one-day workspace, require `--min-runtime 24h` and explicitly
 enable `cloudflare.set_keep_alive`; the runtime requirement filters offerings,
 while keepAlive prevents the default ten-minute idle reset:
@@ -285,7 +288,7 @@ while keepAlive prevents the default ten-minute idle reset:
 ```bash
 box_json="$(npx xapi-to sandbox create \
   --provider cf-edge \
-  --capabilities exec,backgroundExec,files,ports,lifecycle.keep_alive \
+  --capabilities exec,files,ports,lifecycle.keep_alive \
   --min-runtime 24h \
   --wait)"
 box_id="$(printf '%s' "$box_json" | jq -r '.id')"
@@ -327,7 +330,7 @@ npx xapi-to sandbox extension <id> <extension-id> --input '<json>'
 A call that misses a required field is rejected before it reaches the provider,
 and the error includes the schema.
 
-Cloudflare extensions also expose managed process logs/readiness, persistent
+Cloudflare extensions also expose process readiness checks, persistent
 shell sessions, stateful Python/JavaScript/TypeScript code contexts, Git
 checkout, file-change cursors, bucket mounts, and R2 backup/restore. Inspect
 the extension list before calling them. A default idle reset starts a
@@ -592,8 +595,8 @@ When exposing Sandbox to an AI agent:
 3. Prefer `sandbox run` for one-shot work and granular primitives only when the
    task needs persistent state across calls.
 4. Set capabilities and a price ceiling narrowly enough for the task.
-5. Use `--background` only when the selected Offering declares
-   `backgroundExec`; then verify the listening port independently.
+5. Use `--background` for servers and long jobs on any provider, follow them
+   with `ps`, `logs` and `kill`, and verify the listening port independently.
 6. Treat instance IDs as cleanup obligations and keep them in structured state.
 7. Put termination in `finally`; on interruption, enumerate and reconcile any
    uncertain instances.

@@ -296,6 +296,9 @@ async function main() {
         case 'create': return sandboxCmds.sandboxCreate(subRest, flags);
         case 'wait': return sandboxCmds.sandboxWait(subRest, flags);
         case 'exec': return sandboxCmds.sandboxExec(subRest, flags);
+        case 'ps': return sandboxCmds.sandboxPs(subRest, flags);
+        case 'logs': return sandboxCmds.sandboxLogs(subRest, flags);
+        case 'kill': return sandboxCmds.sandboxKill(subRest, flags);
         case 'file': return sandboxCmds.sandboxFile(subRest, flags);
         case 'port': return sandboxCmds.sandboxPort(subRest, flags);
         case 'extension': return sandboxCmds.sandboxExtension(subRest, flags);

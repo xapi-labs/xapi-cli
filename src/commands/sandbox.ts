@@ -26,7 +26,10 @@ LIFECYCLE
   get <id>                          Get instance state, usage, and cost
   create                            Create from a quote, offering, or requirements
   wait <id>                         Wait for a state (default: RUNNING)
-  exec <id> --command <shell>       Execute a shell command
+  exec <id> --command <shell>       Execute a shell command (--background to detach)
+  ps <id>                           List background commands
+  logs <id> <command-id> [--wait]   Status, exit code, and recent output
+  kill <id> <command-id>            Stop a background command and its children
   suspend|resume|terminate <id>     Change state and wait for completion
 
 FILES, PORTS, AUDIT
@@ -41,13 +44,20 @@ FILES, PORTS, AUDIT
 SELECTION FLAGS
   --provider auto|daytona|cf-edge|e2b|runpod|modal|vc-sandbox|fly|blaxel|cubesandbox
                                       Pin a provider gateway (default: auto)
-  --capabilities exec,files,ports   Required capabilities
+  --capabilities exec,files,ports   Required capabilities, including
+                                      tool:node, tool:python3   preinstalled programs
+                                      network.unrestricted      any outbound protocol
+                                      gpu, snapshot, suspension
+                                      suspension.PRESERVES_PROCESSES
   --cpu N  --memory N  --volume N  Minimum resources
   --gpu-count N  --gpu-model NAME   GPU requirements
   --regions a,b                     Allowed regions
   --min-runtime 24h                 Minimum documented continuous runtime
   --requirements <json>             Complete requirements object
   --max-hourly-usd N                Price ceiling (sandbox run default: 0.20)
+
+  Without --provider, --offering-id or --quote-id, xAPI picks the cheapest
+  match and moves to the next one if that provider cannot start a machine.
 
 COMMON FLAGS
   --host <sandbox.xapi.to>          Override gateway; must be *.xapi.to/localhost
@@ -71,13 +81,14 @@ EXAMPLES
   xapi-to sandbox run --command 'python3 -c "print(6*7)"'
   xapi-to sandbox run --provider cf-edge --capabilities exec,files,ports --command 'pwd'
   xapi-to sandbox exec <id> -- npm test
+  xapi-to sandbox exec <id> --background --command 'python3 -m http.server 8080'
   xapi-to sandbox extension <id> runpod.connection_info --input '{}'
   xapi-to sandbox terminate <id>
 `;
 
 type SandboxCommand =
   | 'offerings' | 'quote' | 'list' | 'history' | 'get' | 'create' | 'wait'
-  | 'exec' | 'file' | 'port' | 'extension' | 'audit' | 'suspend' | 'resume'
+  | 'exec' | 'ps' | 'logs' | 'kill' | 'file' | 'port' | 'extension' | 'audit' | 'suspend' | 'resume'
   | 'terminate' | 'run';
 
 const SANDBOX_COMMAND_HELP: Record<SandboxCommand, string> = {
@@ -138,12 +149,30 @@ On a wait failure, the error includes the instance ID and recovery instructions.
 State names are case-insensitive and validated before polling.`,
   exec: `USAGE
   xapi-to sandbox exec <id> --command <shell> [--cwd PATH] [--timeout SECONDS]
-    [--background]
+    [--env '{"NAME":"value"}'] [--background]
   xapi-to sandbox exec <id> -- <command...>
 
 Executes a command and maps a remote non-zero exit code to the local process.
---background requires offering.capabilities.backgroundExec=true and returns a
-provider-managed session immediately; use it for long-running Web servers.`,
+--background works on every provider. It returns background.commandId at once
+and keeps the command running, for Web servers and long jobs. Follow it with
+sandbox ps, logs and kill. --timeout then limits how long it may run.`,
+  ps: `USAGE
+  xapi-to sandbox ps <id>
+
+Lists background commands, newest first: commandId, status, exit code, start
+time and command. Status is RUNNING, EXITED, KILLED, or LOST when the machine
+restarted and the process is gone.`,
+  logs: `USAGE
+  xapi-to sandbox logs <id> <command-id> [--wait] [--wait-timeout 5m] [--interval 2s]
+
+Shows the status, exit code and last 64 KiB of stdout and stderr.
+--wait polls until the command ends and exits with its exit code, or with 124
+if it is still running after --wait-timeout.`,
+  kill: `USAGE
+  xapi-to sandbox kill <id> <command-id>
+
+Stops a background command and its child processes, then returns its final
+status and output. Commands that already ended are left unchanged.`,
   file: `USAGE
   xapi-to sandbox file write <id> <remote> (--file <local>|--content <text>)
   xapi-to sandbox file read <id> <remote> [--output <local>]
@@ -482,6 +511,15 @@ function commandFrom(args: string[], flags: Record<string, string>, usage: strin
   return command;
 }
 
+function envFrom(flags: Record<string, string>): Record<string, string> | undefined {
+  const raw = flagValue(flags, 'env');
+  if (raw === undefined) return undefined;
+  const env = jsonObject(raw, 'env');
+  const invalid = Object.keys(env).filter((key) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key));
+  if (invalid.length) err(`--env has invalid variable names: ${invalid.join(', ')}`);
+  return Object.fromEntries(Object.entries(env).map(([key, value]) => [key, String(value)]));
+}
+
 function instanceId(args: string[], usage: string): string {
   if (!args[0]) err(usage);
   return args[0];
@@ -642,11 +680,9 @@ export async function sandboxCreate(args: string[], flags: Record<string, string
     let selection: Record<string, unknown>;
     if (quoteId) selection = { quoteId };
     else if (offeringId) selection = { offeringId };
-    else if (maxHourly) {
-      const quoted = await sandbox.sandboxQuote(opts, quoteBody(flags, createDefaultCapabilities(flags)));
-      if (!quoted?.quoteId) throw new Error('quote response did not include quoteId');
-      selection = { quoteId: quoted.quoteId };
-    } else selection = { requirements: requirementsFromFlags(flags, createDefaultCapabilities(flags)) };
+    // Send the requirements themselves, not a quote: a quote pins one offering,
+    // so the gateway could not move to another provider when it fails to start.
+    else selection = quoteBody(flags, createDefaultCapabilities(flags));
     const metadata = flagValue(flags, 'metadata')
       ? jsonObject(flagValue(flags, 'metadata')!, 'metadata')
       : { client: 'xapi-cli' };
@@ -702,22 +738,69 @@ export async function sandboxWait(args: string[], flags: Record<string, string>)
 
 export async function sandboxExec(args: string[], flags: Record<string, string>) {
   help(flags, 'exec');
-  validateFlags(flags, 'exec', ['command', 'timeout', 'cwd', 'background']);
+  validateFlags(flags, 'exec', ['command', 'timeout', 'cwd', 'env', 'background']);
   const id = instanceId(args, 'usage: xapi-to sandbox exec <id> --command <shell>');
   const command = commandFrom(args.slice(1), flags, 'usage: xapi-to sandbox exec <id> --command <shell>');
-  const timeoutSeconds = positiveInteger(flagValue(flags, 'timeout'), 'timeout') || 60;
   const background = booleanFlag(flags, 'background');
+  // A background command keeps running unless the caller sets a lifetime.
+  const timeoutSeconds = positiveInteger(flagValue(flags, 'timeout'), 'timeout') || (background ? undefined : 60);
+  const env = envFrom(flags);
   try {
     const result = await sandbox.sandboxExec(sandboxOptions(flags), id, {
       command,
-      timeoutSeconds,
+      ...(timeoutSeconds ? { timeoutSeconds } : {}),
       ...(flagValue(flags, 'cwd') ? { cwd: flagValue(flags, 'cwd') } : {}),
+      ...(env ? { env } : {}),
       ...(background ? { background: true } : {}),
     });
     output(result, flags.format as any);
     const exitCode = sandboxResultExitCode(result);
     if (exitCode !== undefined) process.exitCode = exitCode;
   } catch (error: any) { err('sandbox exec failed', error.message); }
+}
+
+export async function sandboxPs(args: string[], flags: Record<string, string>) {
+  help(flags, 'ps');
+  validateFlags(flags, 'ps');
+  const id = instanceId(args, 'usage: xapi-to sandbox ps <id>');
+  try {
+    const { commands } = await sandbox.sandboxCommands(sandboxOptions(flags), id);
+    output(commands, flags.format as any);
+  } catch (error: any) { err('sandbox ps failed', error.message); }
+}
+
+export async function sandboxLogs(args: string[], flags: Record<string, string>) {
+  help(flags, 'logs');
+  validateFlags(flags, 'logs', ['wait', ...POLL_FLAGS]);
+  const usage = 'usage: xapi-to sandbox logs <id> <command-id> [--wait]';
+  const id = instanceId(args, usage);
+  const commandId = instanceId(args.slice(1), usage);
+  const wait = booleanFlag(flags, 'wait');
+  const { timeoutMs, intervalMs } = waitSettings(flags);
+  const deadline = Date.now() + timeoutMs;
+  const opts = sandboxOptions(flags);
+  try {
+    let state = await sandbox.sandboxCommand(opts, id, commandId);
+    while (wait && state.status === 'RUNNING' && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(intervalMs, Math.max(1, deadline - Date.now()))));
+      state = await sandbox.sandboxCommand(opts, id, commandId);
+    }
+    output(state, flags.format as any);
+    if (wait) {
+      if (state.status === 'RUNNING') process.exitCode = 124;
+      else process.exitCode = sandboxResultExitCode(state) ?? (state.status === 'EXITED' ? 0 : 1);
+    }
+  } catch (error: any) { err('sandbox logs failed', error.message); }
+}
+
+export async function sandboxKill(args: string[], flags: Record<string, string>) {
+  help(flags, 'kill');
+  validateFlags(flags, 'kill');
+  const usage = 'usage: xapi-to sandbox kill <id> <command-id>';
+  const id = instanceId(args, usage);
+  const commandId = instanceId(args.slice(1), usage);
+  try { output(await sandbox.sandboxCommandKill(sandboxOptions(flags), id, commandId), flags.format as any); }
+  catch (error: any) { err('sandbox kill failed', error.message); }
 }
 
 export async function sandboxFile(args: string[], flags: Record<string, string>) {
@@ -886,7 +969,6 @@ export async function sandboxRun(args: string[], flags: Record<string, string>) 
   );
   let id: string | undefined;
   let failure: unknown;
-  let quote: any;
   let created: SandboxDetail | undefined;
   let ready: SandboxDetail | undefined;
   let result: unknown;
@@ -905,15 +987,8 @@ export async function sandboxRun(args: string[], flags: Record<string, string>) 
   process.once('SIGINT', interruptSigint);
   process.once('SIGTERM', interruptSigterm);
   try {
-    quote = await sandbox.sandboxQuote(
-      opts,
-      quoteBody({ ...flags, 'max-hourly-usd': maxHourly }, ['exec']),
-      waitAbort.signal,
-    );
-    if (!quote?.quoteId) throw new Error('quote response did not include quoteId');
-    throwIfInterrupted();
     created = await sandbox.sandboxCreate(opts, {
-      selection: { quoteId: quote.quoteId },
+      selection: quoteBody({ ...flags, 'max-hourly-usd': maxHourly }, ['exec']),
       metadata: { ...metadata, client: 'xapi-cli', command: 'sandbox run' },
       policy: { resumeOnAccess: false, ...limits },
       idempotencyKey,
@@ -966,12 +1041,14 @@ export async function sandboxRun(args: string[], flags: Record<string, string>) 
     try { finalDetail = await sandbox.sandboxGet(opts, id); }
     catch (error: any) { finalReadError = error.message; }
   }
+  // The machine that really ran the command; a failover may have moved it.
+  const offering = (finalDetail ?? ready)?.offering as any;
   const summary = {
     instanceId: id,
     clientIdempotencyKey: idempotencyKey,
     provider: opts.provider || 'auto',
     // The full offering (resources, rate card) only on request; the name is enough to read a run.
-    offering: verbose ? quote?.offering : quote?.offering?.name ?? quote?.offering,
+    offering: verbose ? offering : offering?.name,
     ...(verbose
       ? { createdState: created?.observedState, readyState: ready?.observedState }
       : {}),

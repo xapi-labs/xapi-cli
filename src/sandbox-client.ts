@@ -45,10 +45,7 @@ export interface SandboxCommandResult {
   exitCode?: number;
   stdout?: string;
   stderr?: string;
-  background?: {
-    sessionId: string;
-    commandId: string;
-  };
+  background?: { commandId: string };
   [key: string]: unknown;
 }
 
@@ -185,6 +182,7 @@ export const sandboxExec = (
     command: string;
     timeoutSeconds?: number;
     cwd?: string;
+    env?: Record<string, string>;
     background?: boolean;
   },
   signal?: AbortSignal,
@@ -196,6 +194,29 @@ export const sandboxExec = (
     timeoutMs: Math.max(MUTATION_TIMEOUT_MS, (body.timeoutSeconds || 60) * 1_000 + 30_000),
   },
 );
+
+export interface SandboxBackgroundCommand {
+  commandId: string;
+  status: 'RUNNING' | 'EXITED' | 'KILLED' | 'LOST';
+  exitCode: number | null;
+  startedAt: string | null;
+  command?: string;
+  stdout?: string;
+  stderr?: string;
+  truncated?: boolean;
+}
+
+const commandPath = (id: string, commandId?: string) =>
+  `/v1/sandboxes/${encodeURIComponent(id)}/commands${commandId ? `/${encodeURIComponent(commandId)}` : ''}`;
+
+export const sandboxCommands = (opts: SandboxClientOptions, id: string) =>
+  sandboxRequest<{ commands: SandboxBackgroundCommand[] }>(opts, commandPath(id));
+
+export const sandboxCommand = (opts: SandboxClientOptions, id: string, commandId: string) =>
+  sandboxRequest<SandboxBackgroundCommand>(opts, commandPath(id, commandId));
+
+export const sandboxCommandKill = (opts: SandboxClientOptions, id: string, commandId: string) =>
+  sandboxRequest<SandboxBackgroundCommand>(opts, `${commandPath(id, commandId)}/kill`, { method: 'POST', body: {} });
 
 export const sandboxFileWrite = (
   opts: SandboxClientOptions,
