@@ -336,7 +336,10 @@ npx xapi-to sandbox file download <id> large-output.bin --output ./large-output.
 ```
 
 Local `--output` uses create-new semantics and refuses to overwrite an existing
-file. `file write` base64-encodes local input bytes for the JSON interface.
+file unless `--force` is passed. `file write` base64-encodes local input bytes
+for the JSON interface. For multi-file projects, pack a tarball locally, upload
+it with one `file write`, and unpack with `exec` rather than uploading files
+one by one.
 
 For binary upload, use `sandbox file upload <id> <remote> --file <local>`.
 The E2B, Daytona and CF local Gateway candidates declare `fileUploadStream:true` and forward native
@@ -374,7 +377,7 @@ execution. Business keys and checkpoints remain the project's responsibility;
 an audit operation's generated key is not a promise of caller command deduplication.
 
 Use `sandbox exec <id> --stream --command 'your-command'` for complete native
-foreground stdout/stderr on E2B/Cube-code, Daytona, Runloop, Vercel or the CF Bridge candidate (`execStream`
+foreground stdout/stderr on E2B/Cube-code, Daytona, Vercel or the CF Bridge candidate (`execStream`
 capability). It writes raw bytes to the matching terminal channel, honors
 backpressure and the real exit code. Redirect locally when needed; no R2 or
 sandbox temporary output file is required. Existing JSON exec still returns a
@@ -388,7 +391,7 @@ an output reader does not request termination of a user background process.
 Vercel's detached native foreground command continues after output disconnect
 until completion or its own deadline. See the Daytona stream notes below for
 the cleanup and confirmation boundary; Sandbox lease/idle rules still apply.
-E2B preserves binary stdout; CF/Runloop/Vercel preserve their native UTF-8 text output.
+E2B preserves binary stdout; CF/Vercel preserve their native UTF-8 text output.
 The candidate forwards command/cwd/file paths without the old fixed character
 ceilings or dot-segment block. Native filesystem/argument limits and the existing
 HTTP JSON receive budgets still apply; diagnostic previews are separate.
@@ -398,7 +401,7 @@ without a native file stream return 501; their existing `file read` still works.
 older deployed Bridges retain their own path and converter behavior. Vercel is
 native-tested; Cube has not yet had a separate real-provider acceptance run.
 
-E2B/Cube, Runloop, Vercel and CF JSON file reads use native streams within the Gateway's
+E2B/Cube, Vercel and CF JSON file reads use native streams within the Gateway's
 existing 16 MiB serialized JSON budget (including base64 and JSON escaping).
 `413 SANDBOX_JSON_FILE_TOO_LARGE` means use `file download` for the full artifact;
 it does not mean the container's file was deleted or capped. The local CF Bridge
@@ -424,10 +427,12 @@ command before deciding to cancel it or start another execution.
 ## Web preview and background processes
 
 Background commands work the same way on every provider. Do not use `nohup`, `&`
-or a provider extension for this:
+or a provider extension for this. When you need a browser-openable link without
+custom auth headers, request `ports.public` (otherwise a cheaper provider such
+as Daytona may be chosen whose preview URL requires a custom token header):
 
 ```bash
-box_json="$(npx xapi-to sandbox create --capabilities exec,ports --wait)"
+box_json="$(npx xapi-to sandbox create --capabilities exec,ports.public --wait)"
 box_id="$(printf '%s' "$box_json" | jq -r '.id')"
 
 cleanup() { npx xapi-to sandbox terminate "$box_id" || true; }
@@ -664,33 +669,34 @@ STOP have different preservation semantics; always use the live Offering fields.
 
 ## GPU jobs
 
-Request GPU resources instead of assuming a provider or model. The current
-RunPod offering is a managed GPU resource without standard `exec`/`files`, so
-inspect its declared extension and obtain connection details instead of sending
-an impossible shell command:
+Request GPU resources with `--gpu-count 1` and `--capabilities exec` instead of
+assuming a provider or model. The current RunPod RTX 4090 offering supports
+standard `exec`, `files`, and `ports`, and ships with CUDA (`nvcc`) and a
+minimal Python environment (without `torch` preinstalled — check `offerings`
+for `tools` before running). Use `sandbox run` for short GPU jobs so the
+machine is always terminated automatically, or inspect `runpod.connection_info`
+when you need SSH details:
 
 ```bash
 npx xapi-to sandbox quote \
   --gpu-count 1 \
-  --gpu-model L4 \
-  --capabilities exec \
-  --max-hourly-usd 2.00
+  --capabilities exec,tool:nvcc \
+  --max-hourly-usd 1.50
 
-npx xapi-to sandbox create \
-  --provider runpod \
+npx xapi-to sandbox run \
   --gpu-count 1 \
-  --max-hourly-usd 2.00 \
-  --wait
+  --capabilities exec \
+  --max-hourly-usd 1.50 \
+  --command 'nvidia-smi'
 
 npx xapi-to sandbox extension <id> runpod.connection_info \
-  --provider runpod \
   --input '{}'
-
-npx xapi-to sandbox terminate <id> --provider runpod
 ```
 
 GPU work is usually more expensive. Quote first, set a deliberate ceiling, use
 a command timeout, and terminate immediately after artifacts are retrieved.
+RunPod foreground `exec` stops after 25 seconds; use `--background` for longer
+GPU tasks.
 
 ## Parallel isolated instances
 

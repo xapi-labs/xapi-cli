@@ -41,7 +41,7 @@ FILES, PORTS, AUDIT
   file upload <id> <remote> --file <local>
   file write <id> <remote> --file <local>
   file write <id> <remote> --content <text>
-  file read <id> <remote> [--output <local>]
+  file read <id> <remote> [--output <local> [--force]]
   file list <id> [--path <remote>] [--depth N]
   port <id> <port>                  Get a public URL for a listening port
   extension <id> [extension-id]     List native extensions, or invoke one
@@ -221,12 +221,13 @@ status and output. Commands that already ended are left unchanged.`,
   xapi-to sandbox file upload <id> <remote> --file <local>
   xapi-to sandbox file download <id> <remote> --output <local>
   xapi-to sandbox file write <id> <remote> (--file <local>|--content <text>)
-  xapi-to sandbox file read <id> <remote> [--output <local>]
+  xapi-to sandbox file read <id> <remote> [--output <local> [--force]]
   xapi-to sandbox file list <id> [--path <remote>] [--depth N]
 
 file download streams native binary files when the provider supports it.
 file upload streams native binary uploads when the provider supports it.
-file write uses JSON/base64 for compatibility. --output never overwrites a file.`,
+file write uses JSON/base64 for compatibility. --output refuses to overwrite an
+existing file unless --force is passed.`,
   port: `USAGE
   xapi-to sandbox port <id> <1-65535>
 
@@ -353,7 +354,9 @@ export function sandboxTableRows(view: SandboxTableView, data: any): Record<stri
       exec: capability(item, 'exec'),
       background: capability(item, 'backgroundExec'),
       files: capability(item, 'files'),
-      ports: capability(item, 'ports'),
+      ports: item.capabilities?.ports === true
+        ? (item.capabilities?.publicPorts === true ? 'public' : item.capabilities?.publicPorts === false ? 'auth' : 'yes')
+        : capability(item, 'ports'),
       suspend: item.lifecycle?.suspension?.supported === true ? 'yes' : 'no',
       hourlyUsd: item.billing?.estimatedHourlyUsdByState?.RUNNING,
       extensions: Array.isArray(item.capabilities?.extensionIds)
@@ -366,7 +369,7 @@ export function sandboxTableRows(view: SandboxTableView, data: any): Record<stri
       quoteId: item.quoteId || item.id,
       offeringId: item.offeringId || item.offering?.id,
       offering: item.offering?.name || item.offeringName,
-      provider: item.provider?.name || item.providerName || item.provider,
+      provider: item.provider?.name || item.offering?.provider?.name || item.providerName || item.provider,
       hourlyUsd: item.estimatedHourlyUsd || item.hourlyUsd
         || item.offering?.billing?.estimatedHourlyUsdByState?.RUNNING,
       expiresAt: item.expiresAt,
@@ -390,7 +393,7 @@ export function sandboxTableRows(view: SandboxTableView, data: any): Record<stri
     desiredState: item.desiredState,
     terminationReason: item.terminationReason,
     offering: item.offering?.name || item.offeringName || item.offeringId,
-    provider: item.provider?.name || item.providerName || item.provider,
+    provider: item.provider?.name || item.offering?.provider?.name || item.providerName || item.provider,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
     totalCost: item.totalCost,
@@ -641,11 +644,13 @@ async function terminateAndWait(
       intervalMs,
     );
   }
-  const operationId = (operation as any)?.id;
-  const confirmed = Array.isArray(detail.operations)
-    ? detail.operations.find((item: any) => item.id === operationId)
-    : undefined;
-  return { operation: confirmed || operation, sandbox: detail, clientIdempotencyKey };
+  return { operation: latestOperation(detail, operation), sandbox: detail, clientIdempotencyKey };
+}
+
+function latestOperation(detail: SandboxDetail | undefined, initial: any): unknown {
+  if (!initial || typeof initial !== 'object') return initial;
+  const ops = Array.isArray((detail as any)?.operations) ? (detail as any).operations : [];
+  return ops.find((item: any) => item?.id && item.id === initial.id) || initial;
 }
 
 function cleanupSummary(cleanup: any): Record<string, unknown> | undefined {
@@ -899,7 +904,7 @@ export async function sandboxKill(args: string[], flags: Record<string, string>)
 
 export async function sandboxFile(args: string[], flags: Record<string, string>) {
   help(flags, 'file');
-  validateFlags(flags, 'file', ['file', 'content', 'output', 'path', 'depth']);
+  validateFlags(flags, 'file', ['file', 'content', 'output', 'force', 'path', 'depth']);
   const [action, id, remote] = args;
   if (!action || !id) err('usage: xapi-to sandbox file <write|upload|read|download|list> <id> [remote-path]');
   const opts = sandboxOptions(flags);
@@ -975,17 +980,30 @@ export async function sandboxFile(args: string[], flags: Record<string, string>)
       return;
     }
     if (action === 'read') {
-      if (!remote) err('usage: xapi-to sandbox file read <id> <remote-path> [--output <local>]');
+      if (!remote) err('usage: xapi-to sandbox file read <id> <remote-path> [--output <local> [--force]]');
       const outputPath = flagValue(flags, 'output');
+      const force = booleanFlag(flags, 'force');
       const result = await sandbox.sandboxFileRead(opts, id, remote, outputPath ? 'base64' : 'utf8');
       if (!outputPath) { output(result, flags.format as any); return; }
       const target = resolve(outputPath);
-      const file = await open(target, 'wx'); let complete = false;
+      let file;
+      try {
+        file = await open(target, force ? 'w' : 'wx');
+      } catch (openError: any) {
+        if (openError?.code === 'EEXIST') {
+          throw new Error(`file already exists: ${target} (pass --force to overwrite)`);
+        }
+        throw openError;
+      }
+      let complete = false;
       try {
         const data = result?.encoding === 'base64' ? Buffer.from(String(result.content || ''), 'base64') : Buffer.from(String(result?.content || ''), 'utf8');
         await file.writeFile(data); complete = true;
         output({ output: target, bytes: data.length, path: remote }, flags.format as any);
-      } finally { await file.close(); if (!complete) await rm(target, { force: true }); }
+      } finally {
+        await file.close();
+        if (!complete && !force) await rm(target, { force: true });
+      }
       return;
     }
     if (action === 'list') {
@@ -1109,10 +1127,7 @@ export async function sandboxState(
     const wanted = action === 'suspend' ? ['SUSPENDED'] : action === 'resume' ? ['RUNNING'] : ['TERMINATED', 'FAILED'];
     const settings = waitSettings(flags);
     const detail = await sandbox.sandboxWait(opts, id, wanted, settings.timeoutMs, settings.intervalMs);
-    const confirmed = operation?.id && Array.isArray(detail.operations)
-      ? detail.operations.find((item: any) => item.id === operation.id)
-      : undefined;
-    output({ operation: confirmed || operation, sandbox: detail, clientIdempotencyKey }, flags.format as any);
+    output({ operation: latestOperation(detail, operation), sandbox: detail, clientIdempotencyKey }, flags.format as any);
   } catch (error: any) {
     err(`sandbox ${action} failed`, {
       message: error.message,
