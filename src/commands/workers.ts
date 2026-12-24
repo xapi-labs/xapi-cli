@@ -1633,6 +1633,32 @@ async function runWorkersCommand(
             err("--body must be valid JSON");
           }
         }
+        let timeoutMs = 30000;
+        if (flags["timeout-ms"] !== undefined) {
+          const raw = flags["timeout-ms"].trim();
+          timeoutMs = Number(raw);
+          if (
+            !raw ||
+            !Number.isInteger(timeoutMs) ||
+            timeoutMs < 1000 ||
+            timeoutMs > 120000
+          ) {
+            err("--timeout-ms must be an integer between 1000 and 120000");
+          }
+        }
+        let maxRetries: number | undefined;
+        if (flags["max-retries"] !== undefined) {
+          const raw = flags["max-retries"].trim();
+          maxRetries = Number(raw);
+          if (
+            !raw ||
+            !Number.isInteger(maxRetries) ||
+            maxRetries < 0 ||
+            maxRetries > 5
+          ) {
+            err("--max-retries must be an integer between 0 and 5");
+          }
+        }
         output(
           await client.createWorkerSchedule(options(), id, {
             name: required(flags.name, "--name"),
@@ -1642,10 +1668,8 @@ async function runWorkersCommand(
             timezone: flags.timezone || "UTC",
             method: (flags.method || "POST").toUpperCase(),
             body,
-            timeoutMs: flags["timeout-ms"]
-              ? Number(flags["timeout-ms"])
-              : 30000,
-            maxRetries: flags["max-retries"] ? Number(flags["max-retries"]) : null,
+            timeoutMs,
+            ...(maxRetries !== undefined ? { maxRetries } : {}),
           }),
         );
         return;
