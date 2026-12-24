@@ -90,6 +90,13 @@ For production, canonical `--provider daytona` and `--provider e2b` are mapped
 to the deployed `daytona-sandbox.sandbox.xapi.to` and
 `e2b-sandbox.sandbox.xapi.to` aliases; their test hosts remain
 `daytona.sandbox.test.xapi.to` and `e2b.sandbox.test.xapi.to`.
+With automatic selection, if the first provider cannot create the machine, xAPI
+confirms nothing was left behind and moves the same instance to the next matching
+provider. The instance ID stays the same and the price may change, up to the
+given price ceiling (or twice the first price when none is set). Read the final
+provider and price from the instance. Creates pinned to a provider, offering or
+quote never move.
+
 Available providers and capabilities can change, so inspect `offerings` rather
 than assuming a static capability matrix.
 
@@ -274,6 +281,11 @@ npx xapi-to sandbox exec "$box_id" --command 'npm test' --timeout 120
 npx xapi-to sandbox file read "$box_id" report.json --output ./report.json
 ```
 
+A foreground command may run 60 seconds by default and up to 3600 with
+`--timeout`. A timeout returns exit code 124. RunPod stops every foreground
+command after 25 seconds. Use `--background` for longer work on any provider.
+Pass variables with `--env '{"NAME":"value"}'`.
+
 Use a stable business `--idempotency-key` when the caller might repeat create
 after a lost response. Keep the same limits on a retried create: changing limits
 with the same key returns HTTP 409; numerically equivalent USD strings are
@@ -411,53 +423,42 @@ command before deciding to cancel it or start another execution.
 
 ## Web preview and background processes
 
-For providers that declare both `backgroundExec` and `ports`, use the explicit
-provider-managed background command. Daytona needs this mode because deleting a
-foreground command session also kills shell-backgrounded child processes:
+Background commands work the same way on every provider. Do not use `nohup`, `&`
+or a provider extension for this:
 
 ```bash
-box_json="$(npx xapi-to sandbox create \
-  --provider daytona \
-  --capabilities exec,backgroundExec,ports \
-  --wait)"
+box_json="$(npx xapi-to sandbox create --capabilities exec,ports --wait)"
 box_id="$(printf '%s' "$box_json" | jq -r '.id')"
-port=25319
 
-cleanup() { npx xapi-to sandbox terminate "$box_id" --provider daytona || true; }
+cleanup() { npx xapi-to sandbox terminate "$box_id" || true; }
 trap cleanup EXIT INT TERM
 
-npx xapi-to sandbox exec "$box_id" --provider daytona --background --command \
-  "python3 -m http.server $port --bind 0.0.0.0"
-npx xapi-to sandbox port "$box_id" "$port" --provider daytona
+started="$(npx xapi-to sandbox exec "$box_id" --background --command \
+  'python3 -m http.server 8080 --bind 0.0.0.0')"
+command_id="$(printf '%s' "$started" | jq -r '.background.commandId')"
+npx xapi-to sandbox port "$box_id" 8080
+
+npx xapi-to sandbox ps "$box_id"                    # every background command
+npx xapi-to sandbox logs "$box_id" "$command_id"    # status, exit code, output
+npx xapi-to sandbox kill "$box_id" "$command_id"    # stops child processes too
 ```
 
-`--background` returning a session/command ID is only launch acknowledgement.
-Poll the public URL with bounded retries and verify an expected marker. If the
-port response contains `headers`, include them in external requests; they can
-carry a provider preview token. Do not emulate this mode with `nohup ... &` on
-an Offering that does not declare `backgroundExec`.
-Daytona uses `x-daytona-preview-token` in those returned headers. An ordinary
-browser opening that URL without the header can receive 401 even when the
-authenticated HTTP page and API work. This is native preview authentication;
-port publication does not promise browser access without configuration. Fetch
-a fresh port response after resume because those credentials can change.
+For a long job, `logs --wait` polls until it ends and exits with its exit code.
+Status is `RUNNING`, `EXITED`, `KILLED`, or `LOST` when the machine restarted
+and the process is gone. Logs keep the last 64 KiB of each stream; write larger
+output to a file. A background command has no time limit unless `--timeout` is set.
 
-Port publication can allocate provider resources even when the API uses GET.
-The CLI sends it once; a failed response is not automatically replayed. Inspect
-the existing instance before deciding to publish again.
+A returned command ID is only launch acknowledgement. Poll the public URL with
+bounded retries and verify an expected marker. If the port response contains
+`headers`, include them in external requests; they can carry a provider preview
+token (for example, Daytona returns `x-daytona-preview-token`, so an ordinary
+browser opening that URL without the header can receive 401 —
+port publication does not promise browser access without configuration;
+request `ports.public` when you need a browser-openable link without auth
+headers, and fetch a fresh port response after resume because credentials can
+change).
 
-The CF SDK 1.0 candidate uses native Worker port forwarding. A URL containing
-`/xapi/public/.../` is a mounted base URL: resolve API/assets paths relative to
-that URL (for example `new URL('api', previewUrl)`). Root-absolute `/api` or
-`/assets` does not target that publication. Use the returned default URL; no
-custom domain or DNS setup is required. The prefixed URL does not provide a
-separate origin, so applications must support the mounted base path. Public
-traffic does not auto-start a stopped
-container; explicitly resume/use the Sandbox first. Stopping a native CF
-container resets its guest filesystem unless you explicitly save elsewhere.
-
-Cloudflare declares the standard background command surface and maps it to its
-native managed process API. Pin `cf-edge` only when the user explicitly wants
+Pin `cf-edge` only when the user explicitly wants
 Cloudflare. For a one-day workspace, require `--min-runtime 24h` and explicitly
 enable `cloudflare.set_keep_alive`; the runtime requirement filters offerings,
 while keepAlive prevents the default ten-minute idle reset:
@@ -465,7 +466,7 @@ while keepAlive prevents the default ten-minute idle reset:
 ```bash
 box_json="$(npx xapi-to sandbox create \
   --provider cf-edge \
-  --capabilities exec,backgroundExec,files,ports,lifecycle.keep_alive \
+  --capabilities exec,files,ports,lifecycle.keep_alive \
   --min-runtime 24h \
   --wait)"
 box_id="$(printf '%s' "$box_json" | jq -r '.id')"
@@ -495,10 +496,22 @@ terminate instead of leaving the instance billing. The URL stops working after
 termination. Quick Tunnels are for previews; use a stable, supported named
 tunnel or application deployment for production traffic.
 
-Cloudflare extensions also expose managed process logs/readiness, persistent
+Every provider has its own native features. List what this Sandbox offers, with
+a description, input schema and price for each, before calling one:
+
+```bash
+npx xapi-to sandbox offerings <offering-id>   # before creating
+npx xapi-to sandbox extension <id>            # on a running Sandbox
+npx xapi-to sandbox extension <id> <extension-id> --input '<json>'
+```
+
+A call that misses a required field is rejected before it reaches the provider,
+and the error includes the schema.
+
+Cloudflare extensions also expose process readiness checks, persistent
 shell sessions, stateful Python/JavaScript/TypeScript code contexts, Git
 checkout, file-change cursors, bucket mounts, and R2 backup/restore. Inspect
-`capabilities.extensionIds` before calling them. A default idle reset starts a
+the extension list before calling them. A default idle reset starts a
 fresh container and does not retain files, processes, sessions, or interpreter
 state. `keepAlive` removes that idle cutoff but does not guarantee that platform
 maintenance can never restart the host. The candidate's account-debt maintenance
@@ -883,8 +896,8 @@ When exposing Sandbox to an AI agent:
 3. Prefer `sandbox run` for one-shot work and granular primitives only when the
    task needs persistent state across calls.
 4. Set capabilities and a price ceiling narrowly enough for the task.
-5. Use `--background` only when the selected Offering declares
-   `backgroundExec`; then verify the listening port independently.
+5. Use `--background` for servers and long jobs on any provider, follow them
+   with `ps`, `logs` and `kill`, and verify the listening port independently.
 6. Treat instance IDs as cleanup obligations and keep them in structured state.
 7. Put termination in `finally`; on interruption, enumerate and reconcile any
    uncertain instances.

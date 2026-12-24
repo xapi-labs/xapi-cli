@@ -414,28 +414,31 @@ xapi-to sandbox resume <id>
 xapi-to sandbox terminate <id>
 ```
 
-For a long-running Web server, select an Offering that explicitly declares
-`backgroundExec` and `ports`, then use the provider-managed background mode:
+Background commands work the same way on every provider:
 
 ```bash
-# Confirm the selected row reports background=yes and ports=yes before creating.
-xapi-to sandbox offerings --provider daytona --format table
-
-xapi-to sandbox create \
-  --provider daytona \
-  --capabilities exec,backgroundExec,ports \
-  --wait
-
-xapi-to sandbox exec <id> --provider daytona --background --command \
-  'python3 -m http.server 25319 --bind 0.0.0.0'
-xapi-to sandbox port <id> 25319 --provider daytona
+xapi-to sandbox exec <id> --background --command \
+  'python3 -m http.server 8080 --bind 0.0.0.0'   # returns background.commandId
+xapi-to sandbox port <id> 8080
+xapi-to sandbox ps <id>
+xapi-to sandbox logs <id> <command-id> --wait     # exits with the command's exit code
+xapi-to sandbox kill <id> <command-id>
 ```
 
-Do not substitute `nohup ... &` on providers that do not declare
-`backgroundExec`: some providers reclaim the command session and its child
-processes as soon as the foreground exec response completes. A successful
-background response means the session was accepted; verify the public URL and
-expected marker before reporting success.
+A returned command ID means the command started, not that it is ready. Verify
+the public URL and an expected marker before reporting success.
+
+Describe the machine you need instead of choosing a provider. Requirements can
+name preinstalled programs and network access:
+
+```bash
+xapi-to sandbox create --capabilities exec,ports,tool:node,network.unrestricted \
+  --cpu 2 --max-hourly-usd 0.50 --wait
+```
+
+xAPI picks the cheapest match, and moves to the next match if that provider
+cannot start a machine. If nothing matches, the error names the requirement no
+machine meets, or the lowest available price.
 
 `--format table` is a compact comparison view; truncated cells end with `…`.
 Use the default JSON output when copying a complete quote ID, instance ID, or

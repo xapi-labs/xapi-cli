@@ -23,7 +23,7 @@ describe('bundled xAPI Sandbox skill guide', () => {
   it('documents every user-facing Sandbox command family', () => {
     for (const command of [
       'offerings', 'quote', 'list', 'history', 'get', 'create', 'wait', 'exec',
-      'file', 'port', 'extension', 'audit', 'suspend', 'resume', 'terminate', 'run',
+      'ps', 'logs', 'kill', 'file', 'port', 'extension', 'audit', 'suspend', 'resume', 'terminate', 'run',
     ]) {
       expect(SANDBOX_HELP).toContain(command);
       expect(guide).toMatch(new RegExp(`sandbox (?:\\w+ )?${command}\\b`));
@@ -46,7 +46,9 @@ describe('bundled xAPI Sandbox skill guide', () => {
     expect(guide).toContain('cf-edge.sandbox.test.xapi.to');
     expect(guide).toContain('daytona-sandbox.sandbox.xapi.to');
     expect(guide).toContain('--background');
-    expect(guide).toContain('backgroundExec');
+    // one background workflow for every provider
+    for (const command of ['sandbox ps', 'sandbox logs', 'sandbox kill']) expect(guide).toContain(command);
+    expect(guide).not.toContain('backgroundExec');
     expect(guide).not.toContain('sk-');
   });
 

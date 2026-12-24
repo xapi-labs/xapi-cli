@@ -15,6 +15,7 @@ import {
   sandboxExtension,
   sandboxFile,
   sandboxHistory,
+  sandboxLogs,
   sandboxOptions,
   sandboxResultExitCode,
   sandboxRun,
@@ -98,7 +99,7 @@ describe('sandbox commands', () => {
 
   it('advertises every adapter-backed provider in the top-level help', () => {
     for (const provider of [
-      'daytona', 'cf-edge', 'e2b', 'runpod', 'runloop', 'modal',
+      'daytona', 'cf-edge', 'e2b', 'runpod', 'modal',
       'vc-sandbox', 'fly', 'blaxel', 'cubesandbox',
     ]) {
       expect(SANDBOX_HELP).toContain(provider);
@@ -140,20 +141,22 @@ describe('sandbox commands', () => {
     );
   });
 
-  it('create enforces --max-hourly-usd through a quote instead of ignoring it', async () => {
-    const quoteSpy = spyOn(sandboxClient, 'sandboxQuote').mockResolvedValue({ quoteId: 'quote-capped' });
+  it('create sends requirements and price ceiling, so the gateway can fail over', async () => {
+    const quoteSpy = spyOn(sandboxClient, 'sandboxQuote').mockResolvedValue({ quoteId: 'must-not-quote' });
     const createSpy = spyOn(sandboxClient, 'sandboxCreate').mockResolvedValue({
       id: 'box-capped', observedState: 'PROVISIONING',
     });
     spies.push(quoteSpy, createSpy);
     await sandboxCreate([], { 'max-hourly-usd': '0.10', capabilities: 'exec,files' });
-    expect(quoteSpy).toHaveBeenCalledWith(expect.any(Object), {
-      requirements: { capabilities: ['exec', 'files'] },
-      maxEstimatedHourlyUsd: '0.10000000',
-    });
+    expect(quoteSpy).not.toHaveBeenCalled();
     expect(createSpy).toHaveBeenCalledWith(
       expect.any(Object),
-      expect.objectContaining({ selection: { quoteId: 'quote-capped' } }),
+      expect.objectContaining({
+        selection: {
+          requirements: { capabilities: ['exec', 'files'] },
+          maxEstimatedHourlyUsd: '0.10000000',
+        },
+      }),
     );
   });
 
@@ -214,19 +217,14 @@ describe('sandbox commands', () => {
   });
 
   it('does not force exec onto a managed RunPod GPU create', async () => {
-    const quoteSpy = spyOn(sandboxClient, 'sandboxQuote').mockResolvedValue({ quoteId: 'quote-gpu' });
     const createSpy = spyOn(sandboxClient, 'sandboxCreate').mockResolvedValue({
       id: 'gpu-1', observedState: 'PROVISIONING',
     });
-    spies.push(quoteSpy, createSpy);
+    spies.push(createSpy);
     await sandboxCreate([], { provider: 'runpod', 'gpu-count': '1', 'max-hourly-usd': '1.00' });
-    expect(quoteSpy).toHaveBeenCalledWith(expect.any(Object), {
-      requirements: { gpu: { count: 1 } },
-      maxEstimatedHourlyUsd: '1.00000000',
-    });
-    expect(createSpy).toHaveBeenCalledWith(
-      expect.any(Object), expect.objectContaining({ selection: { quoteId: 'quote-gpu' } }),
-    );
+    expect(createSpy).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({
+      selection: { requirements: { gpu: { count: 1 } }, maxEstimatedHourlyUsd: '1.00000000' },
+    }));
   });
 
   it('supports positional command shorthand for exec', async () => {
@@ -243,13 +241,13 @@ describe('sandbox commands', () => {
   it('forwards cwd, environment and explicit background execution', async () => {
     const execSpy = spyOn(sandboxClient, 'sandboxExec').mockResolvedValue({
       exitCode: 0,
-      background: { sessionId: 'session-1', commandId: 'command-1' },
+      background: { commandId: 'cmd_000000000001' },
     });
     spies.push(execSpy);
     await sandboxExec(['box-1'], {
       command: 'python3 -m http.server 25319 --bind 0.0.0.0',
       cwd: '/workspace',
-      env: '{"TASK_MODE":"demo","SPACE":"value with spaces"}',
+      env: '{"PORT":25319}',
       background: 'true',
     });
     expect(execSpy).toHaveBeenCalledWith(
@@ -257,11 +255,33 @@ describe('sandbox commands', () => {
       'box-1',
       {
         command: 'python3 -m http.server 25319 --bind 0.0.0.0',
+        // no implicit 60s limit: that would kill a background server
         cwd: '/workspace',
-        env: { TASK_MODE: 'demo', SPACE: 'value with spaces' },
+        env: { PORT: '25319' },
         background: true,
       },
     );
+  });
+
+  it('rejects an invalid environment variable name before running anything', async () => {
+    const execSpy = spyOn(sandboxClient, 'sandboxExec').mockResolvedValue({ exitCode: 0 });
+    spies.push(execSpy);
+    await expect(sandboxExec(['box-1'], { command: 'true', env: '{"A B":"1"}' })).rejects.toThrow('err called');
+    expect(execSpy).not.toHaveBeenCalled();
+  });
+
+  it('logs --wait polls until the background command ends and mirrors its exit code', async () => {
+    const base = { commandId: 'cmd_000000000001', startedAt: null, stdout: 'x', stderr: '' };
+    const commandSpy = spyOn(sandboxClient, 'sandboxCommand')
+      .mockResolvedValueOnce({ ...base, status: 'RUNNING', exitCode: null })
+      .mockResolvedValueOnce({ ...base, status: 'EXITED', exitCode: 3 });
+    spies.push(commandSpy);
+    const before = process.exitCode;
+    try {
+      await sandboxLogs(['box-1', 'cmd_000000000001'], { wait: 'true', interval: '1ms' });
+      expect(commandSpy).toHaveBeenCalledTimes(2);
+      expect(process.exitCode).toBe(3);
+    } finally { process.exitCode = before ?? 0; }
   });
 
   it('invokes provider extensions with parsed JSON and an idempotency key', async () => {
@@ -312,6 +332,15 @@ describe('sandbox commands', () => {
       clientIdempotencyKey: 'connection-key',
       retry: 'Open a new connection grant with a new idempotency key; reuse sessionId or log byte offsets. This does not replay the business command.',
     }));
+  });
+
+  it('lists extensions without an ID and never invokes one', async () => {
+    const listSpy = spyOn(sandboxClient, 'sandboxExtensions').mockResolvedValue({ extensions: [] });
+    const extensionSpy = spyOn(sandboxClient, 'sandboxExtension').mockResolvedValue({});
+    spies.push(listSpy, extensionSpy);
+    await sandboxExtension(['box-1'], {});
+    expect(listSpy).toHaveBeenCalledWith(expect.any(Object), 'box-1');
+    expect(extensionSpy).not.toHaveBeenCalled();
   });
 
   it('downloads binary files using base64 without UTF-8 corruption', async () => {
@@ -414,7 +443,9 @@ describe('sandbox commands', () => {
     const execSpy = spyOn(sandboxClient, 'sandboxExec').mockResolvedValue({ exitCode: 0, stdout: '42\n' });
     const getSpy = spyOn(sandboxClient, 'sandboxGet')
       .mockResolvedValueOnce({ id: 'box-1', observedState: 'RUNNING' })
-      .mockResolvedValueOnce({ id: 'box-1', observedState: 'TERMINATED', totalCost: '0.001' });
+      .mockResolvedValueOnce({
+        id: 'box-1', observedState: 'TERMINATED', totalCost: '0.001', offering: { name: 'Cloudflare Sandbox' },
+      });
     const stateSpy = spyOn(sandboxClient, 'sandboxStateAction').mockResolvedValue({ status: 'RUNNING' });
     spies.push(quoteSpy, createSpy, waitSpy, execSpy, getSpy, stateSpy);
     return { quoteSpy, createSpy, waitSpy, execSpy, getSpy, stateSpy };
@@ -464,19 +495,18 @@ describe('sandbox commands', () => {
     });
   }
 
-  it('run quotes, creates, waits, executes, and always terminates', async () => {
+  it('run creates from requirements, waits, executes, and always terminates', async () => {
     const mocked = mockSuccessfulRun();
     await sandboxRun([], {
       command: 'python3 -c "print(42)"', provider: 'cf-edge',
       metadata: '{"e2eRun":"run-42","client":"must-not-override"}',
     });
-    expect(mocked.quoteSpy).toHaveBeenCalledWith(
+    expect(mocked.quoteSpy).not.toHaveBeenCalled();
+    expect(mocked.createSpy).toHaveBeenCalledWith(
       expect.objectContaining({ provider: 'cf-edge' }),
       expect.objectContaining({
-        requirements: { capabilities: ['exec'] },
-        maxEstimatedHourlyUsd: '0.20000000',
+        selection: { requirements: { capabilities: ['exec'] }, maxEstimatedHourlyUsd: '0.20000000' },
       }),
-      expect.any(Object),
     );
     expect(mocked.execSpy).toHaveBeenCalledWith(
       expect.any(Object),
@@ -529,7 +559,7 @@ describe('sandbox commands', () => {
     const mocked = mockSuccessfulRun();
     await expect(sandboxRun([], { command: 'echo ok', 'max-lifetime': '30s' })).rejects.toThrow('err called');
     expect(errSpy).toHaveBeenCalledWith('--max-lifetime must be at least 60s');
-    expect(mocked.quoteSpy).not.toHaveBeenCalled();
+    expect(mocked.createSpy).not.toHaveBeenCalled();
   });
 
   it('run cleans up when command execution fails', async () => {

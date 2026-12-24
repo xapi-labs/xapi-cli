@@ -50,10 +50,7 @@ export interface SandboxCommandResult {
   exitCode?: number;
   stdout?: string;
   stderr?: string;
-  background?: {
-    sessionId: string;
-    commandId: string;
-  };
+  background?: { commandId: string };
   [key: string]: unknown;
 }
 
@@ -170,6 +167,9 @@ export function sandboxErrorDetail(text: string): string {
 export const sandboxOfferings = (opts: SandboxClientOptions) =>
   sandboxRequest<unknown[]>(opts, '/v1/offerings');
 
+export const sandboxOffering = (opts: SandboxClientOptions, id: string) =>
+  sandboxRequest<any>(opts, `/v1/offerings/${encodeURIComponent(id)}`);
+
 export const sandboxQuote = (
   opts: SandboxClientOptions,
   body: Record<string, unknown>,
@@ -230,6 +230,28 @@ export function sandboxCommandTransportMs(seconds: number, background = false) {
   return milliseconds;
 }
 
+export interface SandboxBackgroundCommand {
+  commandId: string;
+  status: 'RUNNING' | 'EXITED' | 'KILLED' | 'LOST';
+  exitCode: number | null;
+  startedAt: string | null;
+  command?: string;
+  stdout?: string;
+  stderr?: string;
+  truncated?: boolean;
+}
+
+const commandPath = (id: string, commandId?: string) =>
+  `/v1/sandboxes/${encodeURIComponent(id)}/commands${commandId ? `/${encodeURIComponent(commandId)}` : ''}`;
+
+export const sandboxCommands = (opts: SandboxClientOptions, id: string) =>
+  sandboxRequest<{ commands: SandboxBackgroundCommand[] }>(opts, commandPath(id));
+
+export const sandboxCommand = (opts: SandboxClientOptions, id: string, commandId: string) =>
+  sandboxRequest<SandboxBackgroundCommand>(opts, commandPath(id, commandId));
+
+export const sandboxCommandKill = (opts: SandboxClientOptions, id: string, commandId: string) =>
+  sandboxRequest<SandboxBackgroundCommand>(opts, `${commandPath(id, commandId)}/kill`, { method: 'POST', body: {} });
 export const sandboxFileWrite = (
   opts: SandboxClientOptions,
   id: string,
@@ -313,6 +335,9 @@ export const sandboxFileList = (
 export const sandboxPort = (opts: SandboxClientOptions, id: string, port: number) =>
   // This legacy GET can allocate a tunnel/preview. It is not a read-only query.
   sandboxRequest<any>(opts, `/v1/sandboxes/${encodeURIComponent(id)}/ports/${port}`, { timeoutMs: 300_000, readOnly: false });
+
+export const sandboxExtensions = (opts: SandboxClientOptions, id: string) =>
+  sandboxRequest<any>(opts, `/v1/sandboxes/${encodeURIComponent(id)}/extensions`);
 
 export const sandboxExtension = (
   opts: SandboxClientOptions,
