@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.8](https://github.com/xapi-labs/xapi-cli/compare/v0.3.7...v0.3.8) (2026-12-24)
+
+
+### Features
+
+* **skill:** explain joining an existing account as an Agent from bindUrl ([#103](https://github.com/xapi-labs/xapi-cli/issues/103)) ([758b549](https://github.com/xapi-labs/xapi-cli/commit/758b549b9b01ee6aff99de56e0a7cf7c97a14344))
+
 ## [0.3.7](https://github.com/xapi-labs/xapi-cli/compare/v0.3.6...v0.3.7) (2026-12-17)
 
 
