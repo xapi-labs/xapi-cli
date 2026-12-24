@@ -197,4 +197,4 @@ Returns the transcribed `text` and optional OpenRouter `usage` information.
 - **Image/video result never ready** → keep polling until a terminal status; on `expired`, resubmit the request.
 - **Missing speech fields** → TTS requires `text`, `model`, and `voice`; transcription requires `audio.data`, `audio.format`, and `model`.
 - **Invalid audio input** → pass raw base64 bytes without a `data:audio/...;base64,` prefix and set the matching file format.
-- **Insufficient balance** → run `npx xapi-to topup --method stripe --amount 10` (AI media and speech calls consume credits).
+- **Insufficient balance** — If unsure, confirm the account with the key issuer first. `VIRTUAL` alone is ambiguous. For an Agent subaccount, ask the parent to check the key limit and fund it in **Console → Agents**. Only an eligible standalone account can [generate a private payment link](../SKILL.md#account-management). Keep the original `XAPI_PROFILE` or repeat the original `--profile` on every command, including `topup`.

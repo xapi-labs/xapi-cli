@@ -6,6 +6,7 @@ import {
   request,
 } from '../client.ts';
 import {
+  cliCommand,
   getConfig,
   requireApiKey,
   XAPI_API_HOST,
@@ -21,9 +22,13 @@ USAGE
   xapi-to usage <request-id> [--format json|pretty|table]
   xapi-to usage wait <request-id> [--interval 1s] [--timeout 30s]
 
+Keep the original --profile <name> or process-level XAPI_PROFILE for both commands.
+
 Use a request ID from the call's billing.request_ids, the X-XAPI-Request-Ids
 header, or the final xapi.usage SSE event.
 The receipt is visible only to the API key that made the request.
+actualCostUsd is the final platform charge. Zero cost does not prove a preview.
+Check the calling key's logs in the console for the preview label.
 
 "usage wait" polls through the normal finalization window. A 404 means the
 receipt is not finalized yet; invalid credentials and other permanent errors
@@ -111,9 +116,7 @@ export async function usage(args: string[], flags: Record<string, string>) {
   if (!requestId) {
     err(
       'request ID required',
-      shouldWait
-        ? 'Run: xapi-to usage wait <request-id>'
-        : 'Run: xapi-to usage <request-id>',
+      `Run: ${cliCommand(shouldWait ? 'usage wait <request-id>' : 'usage <request-id>')}`,
     );
   }
 

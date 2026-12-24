@@ -3,10 +3,12 @@
 import { mkdir, open, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { apiKeyApiRequest, HttpError } from '../client.ts';
+import { reportApiKeyAccessError } from '../api-key-access-error.ts';
 import { providerOnboarding, PROVIDER_ONBOARDING_HELP } from './provider-onboarding.ts';
 import { uploadProviderLogo } from '../provider-logo.ts';
 import { legacyFieldNotice, redactProvider } from '../provider-client.ts';
 import {
+  cliCommand,
   getConfig,
   requireApiKey,
   XAPI_API_HOST,
@@ -489,6 +491,7 @@ export async function provider(args: string[], flags: Record<string, string>) {
 
     output(redactProvider(result, [apiKey]), flags.format as any);
   } catch (error: any) {
+    reportApiKeyAccessError(error, 'provider request failed');
     // Provider error bodies can echo submitted configuration or credentials.
     // Preserve local errors, but never print an HTTP response body verbatim.
     const message = error instanceof HttpError
@@ -506,7 +509,7 @@ function defaultMajorConflict(error: HttpError): string | undefined {
   const live = Array.isArray(body.liveMajors)
     ? body.liveMajors.filter((v): v is string => typeof v === 'string' && /^v\d+$/.test(v))
     : [];
-  const target = live[0] ?? '<other-major>';
+  const target = live.length === 1 ? live[0].slice(1) : '<other-major>';
   return `HTTP 409: other majors are still live (${live.join(', ') || 'unknown'}). ` +
-    `Switch the default first: xapi-to provider default-major <service-id> ${target.replace(/^v/, '')}, then deprecate.`;
+    `Switch the default first: ${cliCommand(`provider default-major <service-id> ${target}`)}, then deprecate.`;
 }

@@ -19,7 +19,9 @@ export interface DataExportClient {
     resourceId: string, path: string, body?: Record<string, unknown>, timeoutMs?: number): Promise<unknown>;
 }
 export class DataExportError extends Error {
-  constructor(message: string, public readonly details: Record<string, unknown> = {}) { super(message); }
+  constructor(message: string, public readonly details: Record<string, unknown> = {}, options?: ErrorOptions) {
+    super(message, options);
+  }
 }
 const failure = (reason: string, details: Record<string, unknown> = {}) => new DataExportError(reason, details);
 function localWriteFailure(error: unknown) {
@@ -316,7 +318,11 @@ export async function exportWorkerData(kind: 'd1' | 'r2', api: DataExportClient,
       ...(error instanceof HttpError ? { httpStatus: error.status } : {}),
       ...(error instanceof DataExportError ? error.details : {}) };
     if (manifest) await append({ type: 'result', ...details }).catch(() => undefined);
-    throw failure(error instanceof DataExportError ? error.message : `Worker data export ${phase} failed`, details);
+    throw new DataExportError(
+      error instanceof DataExportError ? error.message : `Worker data export ${phase} failed`,
+      details,
+      { cause: error },
+    );
   } finally {
     await downloadAgent.destroy().catch(() => undefined);
     await Promise.all([manifest?.close(), d1File?.close()]);

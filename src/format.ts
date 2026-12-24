@@ -95,8 +95,10 @@ function printTable(rows: Record<string, unknown>[]): void {
   }
 }
 
-function writeError(msg: string, detail?: unknown): void {
-  if (process.stderr.isTTY) {
+type ErrorFields = { code?: string; requiredPermission?: string };
+
+function writeError(msg: string, detail?: unknown, fields?: ErrorFields): void {
+  if (process.stderr.isTTY && (!fields || process.env.XAPI_OUTPUT !== 'json')) {
     console.error(`Error: ${msg}`);
     if (detail !== undefined) {
       const rendered = detail && typeof detail === 'object'
@@ -105,14 +107,14 @@ function writeError(msg: string, detail?: unknown): void {
       console.error(rendered.split('\n').map((line) => `  ${line}`).join('\n'));
     }
   } else {
-    const out: Record<string, unknown> = { error: msg };
+    const out: Record<string, unknown> = { error: msg, ...fields };
     if (detail !== undefined) out.detail = detail;
     console.error(JSON.stringify(out));
   }
 }
 
-export function err(msg: string, detail?: unknown): never {
-  writeError(msg, detail);
+export function err(msg: string, detail?: unknown, fields?: ErrorFields): never {
+  writeError(msg, detail, fields);
   process.exit(1);
 }
 

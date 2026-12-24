@@ -8,6 +8,7 @@ import {
   isRetryableRequestError,
 } from '../client.ts';
 import { getConfig, requireApiKey, XAPI_API_HOST } from '../config.ts';
+import { reportApiKeyAccessError } from '../api-key-access-error.ts';
 import { err, output } from '../format.ts';
 
 const READ_RETRIES = 2;
@@ -196,6 +197,7 @@ export async function skill(args: string[], flags: Record<string, string>) {
     output(result, flags.format as any);
   } catch (error: any) {
     if (error instanceof Error && error.message === 'process.exit') throw error;
-    err('skill request failed', error.message);
+    reportApiKeyAccessError(error, 'skill request failed');
+    err('skill request failed', error instanceof HttpError ? `HTTP ${error.status}` : error.message);
   }
 }

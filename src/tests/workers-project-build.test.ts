@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadWorkerProject } from "../workers-project.ts";
-import { loadWorkerProjectBundle, prepareWorkerProjectBundle } from "../workers-project-build.ts";
+import { loadWorkerProjectBundle, prepareWorkerProjectBundle, WorkerProjectBuildError } from "../workers-project-build.ts";
 import { loadWorkerArtifactInput } from "../workers-artifact.ts";
 import { initWorkerProject } from "../workers-init.ts";
 
@@ -78,6 +78,54 @@ function project(native: boolean, withContainer = true) {
   );
   return loadWorkerProject(root);
 }
+
+test("a concurrent build cannot overwrite the active project's output, even for another environment", async () => {
+  const config = project(false);
+  const expected = await loadWorkerProjectBundle(config, "preview");
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const first = prepareWorkerProjectBundle(config, "preview", () => gate);
+  try {
+    await expect(prepareWorkerProjectBundle(config, "production", async () => {
+      writeFileSync(join(config.rootDir, config.config.build.output), "export default {}");
+    })).rejects.toThrow("Worker build is busy");
+  } finally {
+    release();
+  }
+  expect((await first).contentSha256).toBe(expected.contentSha256);
+  await expect(prepareWorkerProjectBundle(config, "preview", async () => {
+    throw new Error("failed build");
+  })).rejects.toThrow("failed build");
+  expect((await prepareWorkerProjectBundle(config, "preview", async () => {})).contentSha256).toBe(expected.contentSha256);
+});
+
+test.skipIf(process.platform === "win32")("a read-only project can build into dist and shares its lock through aliases", async () => {
+  const config = project(false);
+  const root = config.rootDir;
+  const alias = join(root, "alias");
+  symlinkSync(root, alias);
+  mkdirSync(join(root, "dist"));
+  config.config.build.output = "dist/worker.mjs";
+  chmodSync(root, 0o555);
+  try {
+    await prepareWorkerProjectBundle(config, "preview", async () => {
+      await expect(prepareWorkerProjectBundle({ ...config, rootDir: alias }, "preview", async () => {}))
+        .rejects.toThrow("Worker build is busy");
+      writeFileSync(join(root, config.config.build.output), readFileSync(join(root, "worker.mjs")));
+    });
+  } finally { chmodSync(root, 0o755); }
+});
+
+test("unconfirmed build termination keeps the lock until the project is checked", async () => {
+  const config = project(false);
+  const cancelled = new WorkerProjectBuildError("cancelled", { buildTermination: "unconfirmed" });
+  try {
+    await expect(prepareWorkerProjectBundle(config, "preview", async () => { throw cancelled; })).rejects.toThrow("cancelled");
+    await expect(prepareWorkerProjectBundle(config, "preview", async () => {})).rejects.toThrow("Worker build is busy");
+  } finally {
+    if (typeof cancelled.recovery.lock === "string") rmdirSync(cancelled.recovery.lock);
+  }
+});
 
 for (const native of [false, true]) {
   test(`project build preserves Container intent and artifact identity (${native ? "native bundle" : "module"})`, async () => {

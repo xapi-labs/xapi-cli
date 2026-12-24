@@ -47,6 +47,8 @@ npx skills add xapi-labs/xapi-cli --skill xapi-workers
 
 ## Quick Start
 
+For multiple agents on one machine, use [named profiles](#named-profiles).
+
 ```bash
 # 1. Register a new account (apiKey saved automatically)
 xapi-to register
@@ -71,6 +73,24 @@ export XAPI_KEY=sk-xxx
 xapi-to config health
 ```
 
+For an existing xAPI account, create a Caller or Developer key in the xAPI
+Console and select which resources it can manage. Developer is the starting
+template for API service management. Both templates include Worker management,
+which also allows D1/R2 export, subject to the key's Worker scope. Check the services and Workers visible to your active key:
+
+```bash
+xapi-to provider list --format table
+xapi-to workers list --format table
+```
+
+On scoped Provider, Workers, Skill, and earnings requests, a structured
+`API_KEY_SCOPE_MISSING` error identifies the permission in `requiredPermission`
+when the server provides a recognized permission. `API_KEY_IP_NOT_ALLOWED`
+points to the key's IP allowlist. For a generic 403, check the active key's
+permissions, resource ownership and scope, and source IP. A 404 can also mean
+the active key cannot access that resource. Use `--format json` for structured
+errors on stderr.
+
 ## Usage
 
 ```
@@ -93,7 +113,7 @@ xapi-to search "token price" --source api               # search APIs only
 xapi-to search "token price" --sort relevance           # strongest text match
 xapi-to search "token price" --sort price               # lowest comparable price
 xapi-to search "twitter" --include-all-versions          # include active non-default majors
-xapi-to search "weather" --preview                      # also include your own PREVIEW services
+xapi-to search "weather" --preview                      # include eligible previews for you and your direct Agents
 
 xapi-to categories                                      # list all categories
 xapi-to categories --source capability                  # categories for capabilities only
@@ -239,12 +259,36 @@ retrying to avoid duplicate services. An older deployed backend may still return
 `provider update --revision <id> --file config.json` to enter `PREVIEW`.
 Older backends report this state as `SANDBOX`; the CLI accepts both.
 
-While a revision is in `PREVIEW`, you can call it for free to self-test. Pass
-`--preview` to `list`, `search`, `categories`, `services`, `get`, `get-batch`
-or `call` (API field `include_preview`) to include your own preview services; they are no longer
-exposed through an API key permission, and any of your keys works. Preview
-responses carry `X-XAPI-Billing: preview` and usage records mark them with
-`isPreviewCall: true`.
+Use `--preview` on `list`, `search`, `categories`, `services`, `get`, `get-batch`
+or `call` to send `include_preview`. By default these commands omit previews.
+Use bare `--preview` or set it once to `true`, `1` or `yes`. The values
+`false`, `0` and `no` omit previews. An invalid or repeated value stops
+the command. This flag cannot simulate a transfer or other account change.
+An owner can test its own services. A parent uses **its own key** to discover
+and call eligible previews owned by a direct Agent. This gives the parent no
+publishing rights. An Agent cannot preview a sibling's or its parent's services.
+
+For a service that only has a preview, set `SERVICE_ID`, then use an action ID
+from the result and an input matching its schema.
+
+```bash
+xapi-to list --service-id "$SERVICE_ID" --preview
+xapi-to get "$ACTION_ID" --preview
+xapi-to call "$ACTION_ID" --preview --input "$INPUT_JSON"
+```
+
+The parent and its Agents share the creator quota. A preview costs zero on
+xAPI, but the upstream provider may charge. **The flag does not pin a revision.**
+An ordinary call to a published service can still be billed.
+
+For each ID in the JSON result's `billing.request_ids`, run
+`xapi-to usage wait <request-id>` with the calling key. Check `actualCostUsd`
+for the final platform charge. Zero cost does not prove a preview. Neither
+the Action billing summary nor the receipt identifies the revision. To test
+a specific revision, use **Agents → Services → Service preview** in the
+console where available. Check the preview label in the calling key's logs.
+Older backends may omit never-published services from discovery. Check the
+revision in the console before retrying.
 
 For an authenticated upstream, store credentials in a local JSON object such
 as `{"Authorization":"Bearer YOUR_UPSTREAM_KEY"}` and pass
@@ -487,6 +531,10 @@ npm run demo:sandbox -- openai
 unset XAPI_SANDBOX_KEY XAPI_AI_KEY
 ```
 
+The API-only and CLI-only demo modes need just the dedicated Sandbox key.
+The CLI child uses that key without inheriting a profile selection. Set
+`XAPI_AI_KEY` for the model section when `XAPI_PROFILE` or a saved default
+is present, so the demo cannot silently use a legacy account.
 The default test host uses a dedicated Sandbox credential. The OpenAI section
 uses a separate production AI Gateway credential because there is currently no
 test AI Gateway. The report includes credential source names but no credential
@@ -898,7 +946,15 @@ Bind third-party OAuth accounts (e.g. Twitter) to your API key.
 
 If OAuth is disabled for the current key, sign in to the xAPI Console and open
 **API Keys → Limits and access → Enable OAuth** for that key. Enter the original
-API key in the console, then retry `xapi-to oauth bind`.
+API key in the console, then repeat the original bind command with the same
+provider and scopes.
+
+Keep the original `--profile` or process-level `XAPI_PROFILE` through status,
+binding and removal. For example, follow `xapi-to oauth status --profile research`
+with `xapi-to oauth bind --provider twitter --profile research` for that key.
+If more than one key matches the masked preview, binding stops before
+authorization. Verify the intended key in Console. OAuth reads can refresh
+a rejected session once. Check the result of a failed write before retrying.
 
 ```bash
 xapi-to oauth bind --provider twitter                   # bind Twitter account
@@ -911,6 +967,25 @@ xapi-to oauth providers                                 # list available provide
 
 ### Account
 
+If the parent already issued an Agent key, supply that key through `XAPI_KEY`
+or `xapi-to config set apiKey=-`. Skip registration. Check `balance` and use the
+same key that made a request for `usage <request-id>`. A key limit can reduce
+the displayed balance. `VIRTUAL` alone does not identify a subaccount. Confirm
+the account with the issuer before generating a payment link.
+
+An Agent subaccount cannot top up directly, enable auto-recharge or withdraw.
+The `topup` command builds a private link locally without checking account
+eligibility. Only generate one after confirming the account is standalone.
+The parent signs in fully to **Console → Agents** to fund the Agent, recall
+available balance or collect settled earnings into the parent's earnings.
+`earnings transfer` reinvests earnings within the current account. An API key
+does not authorize parent management operations.
+
+Commands use the active key. The CLI rejects account selectors such as
+`--agent`, `--agent-id` and `--subaccount-id`. Check the key source with
+`xapi-to config show` before a transfer. Supply one non-empty
+`--idempotency-key` and reuse it only to retry the same transfer.
+
 ```bash
 xapi-to register                                        # create account, saves apiKey automatically
 xapi-to register --referral-code xapito                 # register with an inviter's referral code (please replace xapito to your referral code)
@@ -922,7 +997,7 @@ xapi-to usage wait <request-id> --timeout 1m            # poll until a streaming
 xapi-to earnings                                        # spendable balance + provider earnings
 xapi-to earnings list --status SETTLED --limit 20       # provider earning records
 xapi-to earnings transfer 1 --idempotency-key reinvest-001 # reinvest settled earnings
-xapi-to topup                                           # generate payment URL
+xapi-to topup                                           # eligible standalone accounts only
 xapi-to topup --method stripe --amount 10               # stripe, $10
 xapi-to topup --method x402                             # x402 (USDC on Base)
 ```
@@ -969,6 +1044,135 @@ xapi-to provider skill fingerprint <service-id> --skill-version-id <version-id>
 Run `xapi-to provider --help` and `xapi-to skill --help` for the complete
 lifecycle, rollback, deletion, GitHub import, scope, and safety options.
 
+### Named profiles
+
+Save each key once. Enter it at the hidden prompt or pipe one key from a
+secret manager to stdin. Do not put keys in command arguments or project files.
+
+```bash
+xapi-to profile add research
+xapi-to profile add dev
+xapi-to profile list
+xapi-to profile show --profile research
+xapi-to balance --profile research
+```
+
+Set `XAPI_PROFILE` independently in each agent's launch environment. Two
+agents can share a working directory and home without changing the default.
+
+```bash
+XAPI_PROFILE=research xapi-to usage wait "$REQUEST_ID"
+XAPI_PROFILE=dev xapi-to workers list
+```
+
+For one command, `--profile <name>` overrides `XAPI_PROFILE`. Both selectors
+conflict with `XAPI_KEY` and `XAPI_API_KEY`. Unset both key variables before
+starting a profile-based agent. A conflict or missing profile stops the
+request. With neither selector the order is `XAPI_KEY`, `XAPI_API_KEY`, the
+saved default, then `~/.xapi/config.json`.
+
+Use the exact spelling `--profile`. The CLI rejects case variants and
+aliases such as `--profile-name` and `--profile-id` before sending a request.
+Arguments after the standalone `--` separator remain positional.
+
+Older CLIs can silently ignore both selectors. Pin a profile-aware executable
+for every command, including nested commands. At startup check the profile
+name and fingerprint against the entry you saved with `profile list`.
+For example, set `EXPECTED_FINGERPRINT` to the recorded fingerprint and use
+this check in a POSIX launcher before running the first command.
+
+```sh
+set -e
+unset XAPI_KEY XAPI_API_KEY
+export XAPI_PROFILE=research
+cli="$(command -v xapi-to)"
+selection="$("$cli" profile show --format json)"
+node -e '
+  const selected = JSON.parse(process.argv[1])
+  if (!selected.fingerprint || selected.fingerprint !== process.env.EXPECTED_FINGERPRINT ||
+      selected.profile !== process.env.XAPI_PROFILE || selected.source.profile !== "XAPI_PROFILE") process.exit(1)
+' "$selection"
+"$cli" balance
+```
+
+Worker follow-up commands include the selected profile name. Keep the flag
+when copying commands and use the same verified executable. Generated project
+guides use `--profile "$DEPLOY_PROFILE"` so you can set the name in your shell
+without committing it. Local templates, init, local plans and resource edits
+(add, update and remove) can run without reading an implicit default. An explicit
+profile must still be valid. Worker build scripts receive no inherited key or profile. A nested CLI
+requires an explicit selection to use an account during a build.
+
+`workers plan` (including `--local`) and `workers push` coordinate builds
+per project. A busy build stops before remote changes. Wait for the
+other build to finish and review the plan with the original profile.
+Use separate project copies for parallel builds. External commands such as
+`npm run build` bypass the CLI build lock. The CLI uses one temporary lock
+per project, keyed by the project directory's filesystem identity.
+Use the same profile-aware CLI across agents. A read-only root works with
+writable build outputs and temporary storage. After a crash, confirm all
+build processes have stopped before removing a reported stale lock.
+
+Keep the selector in follow-up commands, including `usage wait` and Provider
+checks after an uncertain write. For example, use `xapi-to usage wait <request-id> --profile research`
+for a call made with `--profile research`.
+
+**Standalone examples**. Use `--profile <name>` or a process-level
+`XAPI_PROFILE` with `get --code` and `call --code`. The output checks the
+selected key's short SHA-256 fingerprint, without embedding its value or
+the local profile name. Regenerate after rotation. The check helps catch
+accidental account switches. It does not grant access.
+
+Run the example in a separate process with `XAPI_PROFILE` unset and supply
+the matching `XAPI_KEY` privately. Generated code cannot look up CLI profiles
+or use the legacy file. Missing keys and conflicting selections stop before
+the request. A profile-bound curl example needs `sha256sum` or `shasum`.
+`get` uses the resolved account for schema lookup. Offline `call --code`
+without an explicit selector skips the saved default and generates a portable
+example without a fingerprint check.
+
+```bash
+xapi-to profile default dev            # shared default for future commands
+xapi-to profile default                # inspect the saved default
+xapi-to profile add research --replace # rotate its key and clear its session
+xapi-to profile default --clear        # remove the default selection
+xapi-to profile remove dev             # delete local files only
+```
+
+Names use 1–64 lowercase letters, digits, underscores or hyphens, starting
+with a letter or digit. The first add never changes the default. Change or
+clear the default before removing it. While a profile is selected, `register`
+(even with `--force`) and `config set` refuse to overwrite any saved key.
+
+Keep the profile in the diagnostic command after a 401. For Sandbox
+recovery, also preserve the host and provider in the commands from stderr.
+Concurrent processes using the same writable cache, key and API host share
+a login. A late 401 cannot discard a different token already refreshed by
+another process. Direct environment keys still bypass the session cache.
+
+Agents sharing a directory also share `xapi.worker.json`. Coordinate edits
+or use separate project copies for different Worker links. On a busy or
+changed configuration, inspect the current file before retrying. If the
+server already created a Worker, verify its returned ID under the original
+profile and reconcile the local link. Do not create another Worker.
+The CLI checks the original file under a short lock before replacing it.
+If a writer crashed, check for active writers before removing a leftover
+`xapi.worker.json.lock` directory. The lock only coordinates cooperating CLI writers.
+
+Profile writes share a short lock. If another writer is busy, retry later.
+If session cleanup fails during replacement or removal, the saved key stays
+unchanged. Check the profile fingerprint before retrying.
+If a process was killed during a write, first stop all CLI processes sharing
+this home, then remove only the empty `~/.xapi/.profiles.lock` directory with
+`rmdir` and check `profile list` before retrying.
+
+The CLI stores local keys and login caches in
+`~/.xapi/profiles/<name>/{config,session}.json`. Files contain credentials
+in plaintext. Profiles sharing an OS user can read one another's files.
+Use separate OS accounts or isolated environments for mutually untrusted
+agents. No working-directory configuration is loaded. A profile chooses
+an existing key and grants no additional permissions.
+
 ### Config
 
 ```bash
@@ -980,6 +1184,30 @@ xapi-to config health                                   # check backend connecti
 `XAPI_KEY` overrides `XAPI_API_KEY`, and both override the config file. The CLI
 warns when a saved key is shadowed. Unset the environment variable before
 `register`, including `register --force`, so the new account key becomes active.
+
+If another writer changes the file or a default profile takes precedence
+while you enter a key, `config set` stops. Check `xapi-to config show` and
+the expected fingerprint before retrying. For a symlinked config.json,
+the CLI preserves the link and atomically updates its existing regular
+target. Both ordinary and linked files must be readable and writable, with
+a writable parent directory. A broken or redirected link cannot be used to
+finish a pending save. Even `register --force` respects file permissions.
+
+Writers sharing a file across different homes also take a short lock beside
+the destination (the filename plus `.xapi.lock`). If it is busy, check
+`xapi-to config show` and coordinate with the other writer. After a crash,
+confirm all writers have stopped before removing a stale empty lock directory.
+Keep external rotation tools from writing during a CLI update.
+
+If another process changes the saved key or activates a default profile
+during registration, even `--force` preserves the newer selection.
+If the account was created but the local save failed,
+do not register again. Check `xapi-to config show` and the error's recovery
+instructions. When available, the private `~/.xapi/registration-<uuid>.key`
+file contains only the new key and is never selected automatically. Import
+it with `xapi-to profile add recovered < "$RECOVERY_FILE"` using an unused
+name and the reported path, verify the fingerprint and remove the private file. Never
+print its contents. Contact support if the file could not be saved.
 
 ## Workflow: Always GET before CALL
 
@@ -1022,6 +1250,7 @@ xapi-to list --format table                             # human-readable table
 | ------------------------------- | -------------------------------------------------------------------------------- |
 | `XAPI_KEY`                      | API key (overrides config file)                                                  |
 | `XAPI_API_KEY`                  | Compatible API key alias (overrides config file; lower priority than `XAPI_KEY`) |
+| `XAPI_PROFILE`                  | Named local key for this process, conflicts with both direct key variables       |
 | `XAPI_SANDBOX_KEY`              | Sandbox-only credential for OpenAI SandboxAgent examples/tests                   |
 | `XAPI_AI_KEY`                   | AI Gateway credential for OpenAI-compatible model calls                          |
 | `XAPI_ACTION_HOST`              | Action service host (default: `action.xapi.to`)                                  |
@@ -1030,7 +1259,7 @@ xapi-to list --format table                             # human-readable table
 | `XAPI_OUTPUT`                   | Default output format (`json`\|`pretty`\|`table`)                                |
 | `XAPI_TRANSFER_IDLE_TIMEOUT_MS` | SSE/download idle timeout in milliseconds (default: `60000`)                     |
 
-Config is stored at `~/.xapi/config.json`.
+The original single-key config remains at `~/.xapi/config.json`.
 
 ## Selected Built-in Capabilities
 
@@ -1064,7 +1293,7 @@ current IDs and schemas.
 ## Security
 
 - General action commands retain compatibility with `xapi.to`, `*.xapi.to`, `xapi.xyz`, `*.xapi.xyz`, and localhost/loopback development hosts. Sandbox commands deliberately apply the stricter `*.xapi.to`/localhost-only policy.
-- The key is stored at `~/.xapi/config.json`; the CLI enforces owner-only Unix permissions — do not expose this file
+- Protect the entire `~/.xapi` directory. The CLI writes private key and session files with owner-only permissions on Unix.
 - `topup` outputs a payment URL containing the API key — do not share publicly
 
 ## License

@@ -1,5 +1,10 @@
 # Retention, recovery and cleanup
 
+For an [insufficient balance](../SKILL.md#insufficient-balance), check the
+account and funding source first. Keep the same Worker ID and environment.
+The examples assume the original `XAPI_PROFILE` or single key remains active.
+If you used a one-command override, repeat the same `--profile` on every step.
+
 Read current state and policy before choosing an action:
 
 ```sh

@@ -1,9 +1,11 @@
+import { workerCli } from "./workers-follow-up.ts";
 import { isWorkerBindingName } from './workers-binding-validation.ts';
-import { randomUUID } from "node:crypto";
-import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { HttpError } from './client.ts';
 import { mergeResourceChanges, resourceSyncState, sameResource } from "./workers-resource-sync.ts";
 import {
-  loadWorkerProject,
+  readWorkerProject,
+  withWorkerConfigLock,
+  replaceWorkerConfig,
   type WorkerProjectConfig,
   WorkerProjectConfigError,
   workerManagedResourceSchema,
@@ -108,24 +110,18 @@ function writeConfig(path: string, config: WorkerProjectConfig): void {
       `Resource edit produced an invalid project: ${parsed.error.issues[0]?.path.join(".")}: ${parsed.error.issues[0]?.message}`,
     );
   }
-  const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
-  writeFileSync(temporary, `${JSON.stringify(parsed.data, null, 2)}\n`, {
-    encoding: "utf8",
-    mode: statSync(path).mode & 0o777,
-    flag: "wx",
-  });
-  renameSync(temporary, path);
+  replaceWorkerConfig(path, JSON.stringify(parsed.data, null, 2) + "\n");
 }
 
 function steps(environments: EnvironmentName[]): string[] {
   const result: string[] = [];
   if (environments.includes("preview")) {
-    result.push("xapi workers plan --env preview");
-    result.push("xapi workers push --env preview");
+    result.push(`${workerCli("plan")} --env preview`);
+    result.push(`${workerCli("push")} --env preview`);
   }
   if (environments.includes("production")) {
-    result.push("xapi workers plan --env production");
-    result.push("xapi workers promote --to production");
+    result.push(`${workerCli("plan")} --env production`);
+    result.push(`${workerCli("promote")} --to production`);
   }
   return result;
 }
@@ -193,16 +189,15 @@ function sameOrConflict(
 export async function pullProjectResources(
   options: PullProjectResourcesOptions,
 ): Promise<PullProjectResourcesResult> {
-  const project = loadWorkerProject(options.cwd, options.configPath);
+  const { project, content } = readWorkerProject(options.cwd, options.configPath);
   const workerId = project.config.workerId;
   if (!workerId) {
     throw new WorkerProjectConfigError(
       "worker_project_resource_pull_unlinked",
-      "This project has no workerId. Run `xapi workers push --env preview` once before pulling remote resources",
+      `This project has no workerId. Run \`${workerCli("push")} --env preview\` once before pulling remote resources`,
     );
   }
   const api = options.client || workersClient;
-  const originalConfig = readFileSync(project.configPath, "utf8");
   const sync = resourceSyncState(project.configPath, options.clientOptions.apiHost, workerId);
   const liveByEnvironment = await Promise.all(
     options.environments.map(async (environment) => ({
@@ -309,11 +304,11 @@ export async function pullProjectResources(
     result.push({ name: environment, added, updated, unchanged, removed, pending });
   }
 
-  if (readFileSync(project.configPath, "utf8") !== originalConfig)
-    throw new WorkerProjectConfigError("worker_project_config_changed", "Project JSON changed during pull; no changes were written. Run pull again");
-  sync.assertUnchanged();
-  if (changed) writeConfig(project.configPath, config);
-  sync.save();
+  withWorkerConfigLock(project.configPath, content, () => {
+    sync.assertUnchanged();
+    if (changed) writeConfig(project.configPath, config);
+    sync.save();
+  });
   return {
     changed,
     configPath: project.configPath,
@@ -326,7 +321,7 @@ export async function pullProjectResources(
 export function addProjectResource(
   options: EditProjectResourceOptions,
 ): EditProjectResourceResult {
-  const project = loadWorkerProject(options.cwd, options.configPath);
+  const { project, content } = readWorkerProject(options.cwd, options.configPath);
   const parsedResource = workerManagedResourceSchema.safeParse(options.resource);
   if (!parsedResource.success) {
     throw new WorkerProjectConfigError(
@@ -353,7 +348,7 @@ export function addProjectResource(
     resources.push(parsedResource.data);
     changed = true;
   }
-  if (changed) writeConfig(project.configPath, config);
+  if (changed) withWorkerConfigLock(project.configPath, content, () => writeConfig(project.configPath, config));
   return {
     changed,
     configPath: project.configPath,
@@ -366,7 +361,7 @@ export function addProjectResource(
 export function updateProjectResource(
   options: EditProjectResourceOptions,
 ): EditProjectResourceResult {
-  const project = loadWorkerProject(options.cwd, options.configPath);
+  const { project, content } = readWorkerProject(options.cwd, options.configPath);
   const parsedResource = workerManagedResourceSchema.safeParse(options.resource);
   if (!parsedResource.success) {
     throw new WorkerProjectConfigError(
@@ -414,7 +409,7 @@ export function updateProjectResource(
       changed = true;
     }
   }
-  if (changed) writeConfig(project.configPath, config);
+  if (changed) withWorkerConfigLock(project.configPath, content, () => writeConfig(project.configPath, config));
   return {
     changed,
     configPath: project.configPath,
@@ -427,7 +422,7 @@ export function updateProjectResource(
 export function removeProjectResource(
   options: EditProjectResourceOptions,
 ): EditProjectResourceResult {
-  const project = loadWorkerProject(options.cwd, options.configPath);
+  const { project, content } = readWorkerProject(options.cwd, options.configPath);
   const selectedBinding = bindingName(options.bindingName);
   const config = structuredClone(project.config);
   let changed = false;
@@ -447,7 +442,7 @@ export function removeProjectResource(
       `No selected environment declares binding ${selectedBinding}`,
     );
   }
-  writeConfig(project.configPath, config);
+  withWorkerConfigLock(project.configPath, content, () => writeConfig(project.configPath, config));
   return {
     changed,
     configPath: project.configPath,
@@ -458,7 +453,7 @@ export function removeProjectResource(
           ...steps(options.environments),
           "Deployment removes the binding; the remote resource and its storage charges remain until explicit destruction",
           ...options.environments.flatMap((environment) => [
-            `Delete its data after backup: xapi workers resources destroy --env ${environment} --binding ${selectedBinding} --yes`,
+            `Delete its data after backup: ${workerCli("resources destroy")} --env ${environment} --binding ${selectedBinding} --yes`,
           ]),
         ]
       : steps(options.environments),
@@ -468,7 +463,7 @@ export function removeProjectResource(
 export async function destroyProjectResource(
   options: DestroyProjectResourceOptions,
 ): Promise<DestroyProjectResourceResult> {
-  const project = loadWorkerProject(options.cwd, options.configPath);
+  const { project, content } = readWorkerProject(options.cwd, options.configPath);
   const selectedBinding = bindingName(options.bindingName);
   const workerId = project.config.workerId;
   if (!workerId) {
@@ -505,10 +500,12 @@ export async function destroyProjectResource(
       `Binding ${selectedBinding} does not exist in ${options.environment} desired or live state`,
     );
   }
-  if (localDeclarationRemoved) {
-    config.environments[options.environment].resources = remaining;
-    writeConfig(project.configPath, config);
-  }
+  withWorkerConfigLock(project.configPath, content, () => {
+    if (localDeclarationRemoved) {
+      config.environments[options.environment].resources = remaining;
+      writeConfig(project.configPath, config);
+    }
+  });
   if (!remote.length) {
     return {
       changed: localDeclarationRemoved,
@@ -538,9 +535,12 @@ export async function destroyProjectResource(
       resourceId,
     );
   } catch (error) {
+    const reason = error instanceof HttpError ? `HTTP ${error.status}`
+      : error instanceof Error ? error.message : String(error);
     throw new WorkerProjectConfigError(
       "worker_project_resource_destroy_failed",
-      `Deletion request failed for ${selectedBinding}. The local declaration was removed so it cannot be recreated accidentally; run \`xapi workers resources pull --env ${options.environment}\` to restore desired state before retrying. ${error instanceof Error ? error.message : String(error)}`,
+      `Deletion request failed for ${selectedBinding}. The local declaration was removed so it cannot be recreated accidentally; run \`${workerCli("resources pull")} --env ${options.environment}\` to restore desired state before retrying. ${reason}`,
+      { cause: error },
     );
   }
   return {
@@ -554,7 +554,7 @@ export async function destroyProjectResource(
     remoteDeletionRequested: true,
     remote: deletion,
     nextSteps: [
-      `Wait until binding ${selectedBinding} is absent from \`xapi workers resources list ${workerId} --env ${options.environment}\``,
+      `Wait until binding ${selectedBinding} is absent from \`${workerCli("resources list")} ${workerId} --env ${options.environment}\``,
       ...steps([options.environment]),
     ],
   };

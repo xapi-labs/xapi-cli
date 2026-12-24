@@ -5,13 +5,18 @@
 
 import { getConfig, requireApiKey, XAPI_API_HOST, scheme } from '../config.ts';
 import { HttpError, request } from '../client.ts';
-import { dropSession, sessionToken } from '../session.ts';
+import { sessionToken } from '../session.ts';
 import { output, err } from '../format.ts';
 
 export const BALANCE_HELP = `xapi-to balance - Show the current account balance
 
 USAGE
   xapi-to balance [--format json|pretty|table]
+
+The balance reflects the current key's spending limit. VIRTUAL can mean either
+a standalone account or an Agent subaccount. If unsure, check with the key issuer.
+For an Agent, ask the parent to check the key limit and funding in Console → Agents.
+Use the same key with xapi-to usage <request-id> to read a request receipt.
 `;
 
 export async function balance(args: string[], flags: Record<string, string>) {
@@ -42,8 +47,7 @@ export async function balance(args: string[], flags: Record<string, string>) {
     } catch (e) {
       // A reused session can be revoked or expire early; log in once more.
       if (!(e instanceof HttpError) || e.status !== 401) throw e;
-      dropSession(apiKey, XAPI_API_HOST);
-      me = await readMe(await sessionToken(apiKey, XAPI_API_HOST));
+      me = await readMe(await sessionToken(apiKey, XAPI_API_HOST, token!));
     }
   } catch (e: any) {
     err('balance fetch failed', e.message);

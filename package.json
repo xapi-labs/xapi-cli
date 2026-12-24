@@ -1,6 +1,6 @@
 {
   "name": "xapi-to",
-  "version": "0.3.5",
+  "version": "0.3.7",
   "description": "Agent-friendly CLI for xapi - discover and call capabilities and APIs",
   "type": "module",
   "bin": {
@@ -21,6 +21,8 @@
     "scripts/sandbox-playground-e2e.mjs",
     "src/client.ts",
     "src/config.ts",
+    "src/profiles.ts",
+    "src/format.ts",
     "src/openai-sandbox-client.ts",
     "src/sandbox-client.ts",
     "src/request-deadline.ts",

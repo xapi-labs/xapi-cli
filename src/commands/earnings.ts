@@ -3,7 +3,8 @@
  * directly instead of exchanging the key for a broad JWT session.
  */
 
-import { request } from '../client.ts';
+import { HttpError, request } from '../client.ts';
+import { reportApiKeyAccessError } from '../api-key-access-error.ts';
 import {
   getConfig,
   requireApiKey,
@@ -26,7 +27,10 @@ SCOPES
   transfer      earnings:transfer
 
 The transfer is one-way: settled provider earnings become spendable xapi balance.
-Reuse the same idempotency key only when retrying the same amount.
+This stays in the same account. To collect an Agent's settled earnings into
+the parent account, the parent must sign in to Console → Agents.
+Supply one non-empty idempotency key per transfer. Reuse it only when
+retrying that same transfer with the same amount.
 `;
 
 function baseUrl() {
@@ -97,7 +101,7 @@ export async function earnings(
       }
       const idempotencyKey =
         flags['idempotency-key'] || flags.idempotencyKey;
-      if (!idempotencyKey) {
+      if (!idempotencyKey?.trim()) {
         err(
           'idempotency key required',
           'Pass --idempotency-key <stable-key> and reuse it only when retrying this same transfer.',
@@ -124,6 +128,7 @@ export async function earnings(
       'Valid commands: summary, list, transfer.',
     );
   } catch (e: any) {
-    err('earnings request failed', e.message);
+    reportApiKeyAccessError(e, 'earnings request failed');
+    err('earnings request failed', e instanceof HttpError ? `HTTP ${e.status}` : e.message);
   }
 }

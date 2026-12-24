@@ -3,7 +3,7 @@
  */
 
 import { Agent, fetch as undiciFetch, type Dispatcher } from 'undici/index.js';
-import { scheme, assertAllowedHost } from './config.ts';
+import { scheme, assertAllowedHost, cliCommand } from './config.ts';
 import { lstat, open, rm } from 'node:fs/promises';
 import { readFileSync, type Stats } from 'node:fs';
 import { once } from 'node:events';
@@ -33,7 +33,8 @@ const configEnvironmentProxyEnabled = (() => {
     // Node treats underscores and dashes alike in option names, not values.
     const rawName = option.split('=', 1)[0];
     const name = rawName.replace(/_/g, '-');
-    if (name === '--experimental-config-file') {
+    // Node 24.23+ also rewrites --experimental-default-config-file to --config-file=node.config.json.
+    if (name === '--config-file' || name === '--experimental-config-file') {
       path = separator !== -1 ? option.slice(separator + 1) : process.execArgv[index + 1] || 'node.config.json';
       aliasedConfigFlag = rawName !== name;
     } else if (name === '--experimental-default-config-file' && !path) {
@@ -119,7 +120,7 @@ const RETRY_MAX_DELAY_MS = 8_000;
 export interface ClientOptions {
   actionHost: string;
   apiKey?: string;
-  /** POST execute/batch bodies: send include_preview so the caller can reach their own PREVIEW services. */
+  /** POST execute/batch bodies: send include_preview so owners and direct parents can reach eligible PREVIEW services. */
   includePreview?: boolean;
 }
 
@@ -478,14 +479,14 @@ export async function request<T>(
           if (data?.statusCode === 401 || data?.error === 'Unauthorized') {
             throw new BusinessResponseError(
               'Authentication failed: ' + (data.message || 'Invalid or missing API key')
-              + '. Run "npx xapi-to config set apiKey=<key>" to update your key.',
+              + `. Check the active key source with "${cliCommand('config show')}".`,
               body,
             );
           }
           if (data?.error === 'OAuth Required' || (data?.statusCode === 403 && typeof data?.message === 'string' && data.message.includes('OAuth'))) {
             throw new BusinessResponseError(
               (data.message || 'OAuth authorization required')
-              + '. Inspect "xapi-to get <actionId>" and "xapi-to oauth status"; use "xapi-to oauth bind --provider <provider>" only if the endpoint requires your OAuth account.',
+              + `. Inspect "${cliCommand('get <actionId>')}" and "${cliCommand('oauth status')}". Use "${cliCommand('oauth bind --provider <provider>')}" only if the endpoint requires your OAuth account.`,
               body,
             );
           }

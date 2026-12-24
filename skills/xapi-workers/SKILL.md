@@ -7,6 +7,42 @@ description: Deploy, operate, and verify applications on xAPI-managed Cloudflare
 
 Use the `xapi` CLI (`xapi-to` is the same executable). Verify `xapi workers --help` before using it; an older published installation may lack these commands even when the repository already contains them. Stop and report the version mismatch instead of silently replacing managed deployment with Wrangler direct deployment. Wrangler `deploy --dry-run --outfile` is allowed only as a local framework packaging step; the resulting Artifact must still be published with xAPI.
 
+## Local key profiles
+
+Check `xapi-to profile --help` and use the same executable throughout. Older versions can ignore profile selectors. Set `XAPI_PROFILE=deploy` per agent or override it for one command with `--profile deploy`. Unset `XAPI_KEY` and `XAPI_API_KEY` first. Either conflicts with both selectors. Never change the shared default to switch concurrent agents.
+
+- `xapi-to profile add deploy` saves an existing key locally without changing the default. Use the hidden prompt or pipe one key on stdin. Never put a key in arguments or chat.
+- `xapi-to profile list` shows names, fingerprints and the saved default. `xapi-to profile show` shows the effective selection. With a one-command override, check `xapi-to profile show --profile deploy`. Before acting, verify the name, source and expected fingerprint. Stop on error or mismatch.
+- `xapi-to profile add deploy --replace` updates an existing profile and clears its cached session. Verify the new fingerprint before resuming.
+- `xapi-to profile default` reads the shared default. `xapi-to profile default deploy` sets it. `xapi-to profile default --clear` clears only that setting. Explicit selections and environment variables still apply.
+- `xapi-to profile remove deploy` deletes the local key and cache without revoking the remote key. Change or clear the saved default first if it names this profile.
+
+Before deploying, verify the intended profile using the same selector as the deployment. Keep the `--profile` flag in generated follow-up commands, including create, secrets, push and promote. Use the verified executable even if the example uses `npx`. The project files do not bind an account. Build scripts receive no inherited key or profile. Nested CLI calls that need an account must select it explicitly.
+
+For project templates, set `DEPLOY_PROFILE` in the shell to the name used at init. The template passes it via `--profile`. On a 401, keep that selector in the diagnostic command and check the fingerprint.
+
+Standalone Action examples from `get --code` or `call --code` need a private
+`XAPI_KEY` in a separate process with `XAPI_PROFILE` unset. Keep deployment
+credentials out of Worker source and public variables. A profile-bound example
+checks the key fingerprint before sending a request. Regenerate it after rotation.
+
+Agents sharing a directory also share `xapi.worker.json`. Coordinate edits
+or use separate project copies for different Worker links. On a busy or
+changed configuration, inspect the current file before retrying. If the
+server already created a Worker, verify its returned ID under the original
+profile and reconcile the local link. Do not create another Worker.
+
+Use separate project copies for parallel builds. A busy `workers plan`
+(including `--local`) or `workers push` stops before remote changes. Wait
+for the other build, then recheck the plan under the same profile.
+Use the same profile-aware CLI version across agents. A single temporary
+lock coordinates builds of the same project across profiles.
+A read-only root works with writable outputs and temporary storage.
+External builds bypass this lock. After a crash, confirm all builds have
+stopped before removing a reported stale lock.
+
+Without an explicit selector, templates, init, local plans and `workers resources add/update/remove` can run with a broken saved default. Repair the selection before remote operations, including pull and destroy.
+
 ## Shortest path for a new project
 
 Each step ends with the signal to check before the next one:
@@ -25,7 +61,9 @@ Everything below covers existing projects, resources, billing and recovery.
 ## Start with scope
 
 - Identify the control-plane host, Worker ID, and **preview or production** from the project and `workers get`. Test control plane and preview environment are separate choices.
-- Authentication precedence: `XAPI_KEY`, `XAPI_API_KEY`, then `~/.xapi/config.json`. Keys need `workers:read` and, for changes, `workers:write`, plus access to the target Worker. A scoped-out Worker can return 404.
+- Keys need `workers:read` and, for changes, `workers:write`, plus access to the target Worker. A scoped-out Worker can return 404.
+- Create a Caller or Developer key in the xAPI Console and select its Worker scope. For single-key setup with no profile selected, use `xapi-to config set apiKey=-` with stdin. Check visible Workers with `xapi-to workers list --format table` using the intended selector.
+- For `API_KEY_SCOPE_MISSING`, use the server's `requiredPermission`. `workers:data:read` is satisfied by **Manage Worker** (`workers:write`) or by **Export Worker data** on a read-only backup key; also check that the target Worker is in scope. For a generic 403, check permissions, ownership, scope and source IP. For a 404, check the Worker ID and its availability to the active key.
 - Production API host is `api.xapi.to`; testing uses `XAPI_API_HOST=api.test.xapi.to` (host only). Load secrets from the user's existing secure environment. Never print keys, include them in code/artifacts, or send the xAPI key to a public Worker URL or Cloudflare. Runtime application authentication is separate.
 - For an existing linked project, start with `workers inspect [worker-id] --env <environment>` and `workers capabilities`. For a new unlinked project, use capabilities and plan; inspect needs a real Worker ID. Use `workers plan --env <environment>` when a local project is available and desired-state drift matters. `inspect` reads current runtime state only. `plan` runs the configured local build with credential-shaped environment variables removed, validates the exact Artifact, and compares it with live state without writing to the xAPI control plane. It also shows the budget cap, active price-book visibility, and usage-dependent resource changes; never present those estimates as an accrued invoice. Use existing user authorization for changes; don't expand cleanup from a test environment to production.
 - Treat Worker execution and data placement separately. Worker code remains global. Use environment `defaultResourceLocation` only as the default for newly created D1/R2 resources and `placementMode: smart` only for Cloudflare Smart Placement. Never claim either setting migrates existing data.
@@ -51,11 +89,25 @@ Briefly tell the user: provisioning/deployment prepares the server-calculated pr
 This is an informational reminder, not a separate approval gate. Use existing creation/deployment authorization; do not require `retention accept`, a per-resource quote sequence or a mandatory price-version argument. Plan shows funding estimates; the server validates account funds and freezes them atomically, including when optional automatic maintenance is disabled. A user-selected `--retention-price-version` remains an optional explicit input. See [lifecycle.md](references/lifecycle.md). An older backend requiring extra policy enrollment is a version mismatch to report, not a reason to bypass managed funding.
 
 
+## Insufficient balance
+
+Check the balance under the original profile. If unsure who owns the key,
+confirm with the issuer first. `VIRTUAL` alone is ambiguous. For an Agent
+subaccount, ask the parent to check the key limit and fund it in
+**Console → Agents**. Never generate a payment link for a subaccount.
+Only eligible standalone accounts can top up directly.
+
+Funding alone does not resume a suspended Worker. Keep the same Worker ID,
+`--env` and profile (`XAPI_PROFILE` or repeat `--profile`). Inspect
+`workers retention show` first. Only run `workers retention resume` for
+confirmed financial retention when funds are sufficient and the user has
+authorized recovery. Verify the result before retrying any write.
+
 ## Load the relevant workflow
 
 - **Build/deploy/import/CI:** read [deployment.md](references/deployment.md).
 - **Use and verify resources, including Containers:** read [resources.md](references/resources.md).
-- **Export owned D1/R2 data:** read [the export workflow](references/resources.md#export-d1-and-r2-business-data). Binding selection needs `workers:read` plus the separate `workers:data:read` scope; management read/write does not grant data access. Export completion does not establish migration or import completion.
+- **Export owned D1/R2 data:** read [the export workflow](references/resources.md#export-d1-and-r2-business-data). Export needs `workers:write`, or `workers:read` plus `workers:data:read` for a read-only backup key. A key that can deploy can read bound data, so `workers:write` includes export; `workers:read` alone does not. Export completion does not establish migration or import completion.
 - **Configure public vars and runtime credentials (including first-project setup):** read [secrets.md](references/secrets.md). Secret values go to the environment's Cloudflare User Worker binding; never ask xAPI to reveal them.
 - **How much did it cost?** Read [billing.md](references/billing.md) before answering, collecting, or reconciling consumption.
 - **Funding protection/recover/delete/refund:** read [lifecycle.md](references/lifecycle.md) before lifecycle mutations.

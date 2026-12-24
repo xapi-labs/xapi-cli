@@ -270,10 +270,11 @@ paths:
     expect(JSON.stringify(errSpy.mock.calls)).not.toContain('upstream-private-value');
   });
 
-  it('reports scope requirements on 403 and fails immediately', async () => {
+  it('keeps a 403 without a scope code generic and fails immediately', async () => {
     respond = () => new Response('private error body', { status: 403 });
     await expect(provider(['submit', 'svc'], { revision: 'rev-1' })).rejects.toThrow('cli error');
-    expect(errSpy.mock.calls[0][1]).toContain('service:publish');
+    expect(errSpy.mock.calls[0][1]).toContain('resource ownership and scope');
+    expect(errSpy.mock.calls[0][1]).not.toContain('service:publish');
     expect(calls).toHaveLength(1);
   });
 

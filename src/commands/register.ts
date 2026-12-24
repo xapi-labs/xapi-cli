@@ -11,7 +11,10 @@
  *   xapi-to register xapito                    # positional shorthand
  */
 
-import { XAPI_API_HOST, getApiKeySource, getConfig, saveConfig, scheme, assertAllowedHost } from '../config.ts';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { XAPI_API_HOST, configWriteTarget, getApiKeySource, getConfig, saveConfig, scheme, assertAllowedHost } from '../config.ts';
+import { configDir, writeLocal } from '../profiles.ts';
 import { output, err } from '../format.ts';
 
 interface RegisterResponse {
@@ -41,6 +44,10 @@ FLAGS
 
 The API key is saved to ~/.xapi/config.json. If XAPI_KEY or XAPI_API_KEY is set,
 unset it before registering because environment variables override the saved file.
+Registration is disabled when a profile is selected, even with --force.
+Do not register over an unreadable, read-only or busy configuration.
+If registration succeeds but saving fails, do not register again. Check the
+error for a private recovery file. The CLI never selects it automatically.
 `;
 
 function validateRegisterResponse(value: unknown): RegisterResponse {
@@ -88,6 +95,9 @@ export async function register(args: string[], flags: Record<string, string>) {
     const cfg = getConfig();
     const force = flags.force === 'true' || flags.force === '1' || flags.force === 'yes';
     const source = getApiKeySource();
+    if (source === 'profile') {
+      err('register cannot replace a profile', 'Unset XAPI_PROFILE and clear the default profile before registering.');
+    }
     if (source === 'XAPI_KEY' || source === 'XAPI_API_KEY') {
       err(
         'register cannot replace an API key supplied by an environment variable',
@@ -109,10 +119,30 @@ export async function register(args: string[], flags: Record<string, string>) {
         ? rawReferral
         : undefined;
 
+    const target = configWriteTarget({ registration: true });
     const res = await registerAccount(referralCode);
     const bindUrl = res.bindUrl || res.claimUrl;
 
-    saveConfig({ apiKey: res.apiKey });
+    try {
+      saveConfig({ apiKey: res.apiKey }, { ...target, apiKey: cfg.apiKey });
+    } catch (error) {
+      // The service only returns the new key once. Keep it off stderr and
+      // out of the active config, even if two registrations finish together.
+      const file = join(configDir, `registration-${randomUUID()}.key`);
+      let recovery: string;
+      try {
+        writeLocal(file, res.apiKey, false);
+        recovery = `Private recovery key saved to ${file}. Import it via stdin and remove the file after verification.`;
+      } catch {
+        recovery = 'Could not save a recovery key. Contact support.';
+      }
+      err('Account created but local configuration was not updated', {
+        reason: error instanceof Error ? error.message : 'Local save failed',
+        userId: res.user.id,
+        recovery,
+        next: 'Do not register again. Check the active account with xapi-to config show.',
+      });
+    }
 
     output({
       apiKey: res.apiKey,

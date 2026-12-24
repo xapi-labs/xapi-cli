@@ -1,3 +1,4 @@
+import { workerCli } from "./workers-follow-up.ts";
 import { planWorkerNativeEvents } from "./workers-native-events.ts";
 import { planWorkerVariables, readWorkerVariableState, readWorkerArtifactVariableConfiguration, workerVariableDeclaration, type WorkerVariableDecision } from "./workers-variable-plan.ts";
 import { remoteWorkerResourceState, resourceReadyForDeployment } from "./workers-resource-state.ts";
@@ -190,7 +191,7 @@ function productionChecks(
       kind: "budget",
       key: "production",
       message: `Production budget is ${currentBudget ?? "unknown"}; desired is ${desired.dailyBudgetUsd === null ? "none" : desired.dailyBudgetUsd}`,
-      command: `xapi workers budget ${workerId} production --daily-usd ${desired.dailyBudgetUsd === null ? "none" : desired.dailyBudgetUsd}`,
+      command: `${workerCli("budget")} ${workerId} production --daily-usd ${desired.dailyBudgetUsd === null ? "none" : desired.dailyBudgetUsd}`,
     });
   } else {
     checks.push({
@@ -216,7 +217,7 @@ function productionChecks(
       kind: "placement",
       key: "production",
       message: "Production environment placement differs from desired state",
-      command: `xapi workers environment ${workerId} production ${flags}`,
+      command: `${workerCli("environment")} ${workerId} production ${flags}`,
     });
   } else if (desired.defaultResourceLocation || desired.placementMode) {
     checks.push({
@@ -312,7 +313,7 @@ function productionChecks(
         kind: "secret",
         key: name,
         message: "Required production Secret is missing",
-        command: `xapi workers secrets set ${workerId} ${name} --env production --from-env ${name}`,
+        command: `${workerCli("secrets set")} ${workerId} ${name} --env production --from-env ${name}`,
       });
     }
   }
@@ -431,7 +432,7 @@ export async function createWorkerPromotionPlan(
         remoteChangesApplied: false,
         supportedNativeFields: ['placement', 'limits', 'logpush', 'observability',
           'cache_options', 'cache', 'keep_assets', 'keep_vars', 'tags', 'version_metadata', 'tail_consumers'],
-        next: 'Use xapi workers pull --env production to compare the active snapshot; review the listed fields and supported native mappings before promotion',
+        next: `Use ${workerCli("pull")} --env production to compare the active snapshot; review the listed fields and supported native mappings before promotion`,
       },
     );
   }
@@ -473,7 +474,7 @@ export async function createWorkerPromotionPlan(
       'Production native metadata cannot remove the selected Artifact version binding while applying other native settings', {
         errorCode: 'worker_production_configuration_unrepresentable', fields: ['version_metadata'],
         artifactId, remoteChangesApplied: false,
-        next: 'Inspect xapi workers pull --env production; deploy the backend complete-native-metadata contract to preserve this production intent',
+        next: `Inspect ${workerCli("pull")} --env production; deploy the backend complete-native-metadata contract to preserve this production intent`,
       });
     bindingNames = declaration.bindings.filter(binding => !changesVersion || binding.type === 'assets').map(binding => binding.name);
   } else if (bindingNames.length && metadata !== undefined) {
@@ -519,7 +520,7 @@ export async function createWorkerPromotionPlan(
       'Production native metadata cannot remove the selected Artifact version binding while applying other native settings', {
         errorCode: 'worker_production_configuration_unrepresentable',
         fields: ['version_metadata'], artifactId, remoteChangesApplied: false,
-        next: 'Inspect the selected Artifact and xapi workers pull --env production; the deployment API needs complete native metadata replacement to preserve this production intent',
+        next: `Inspect the selected Artifact and ${workerCli("pull")} --env production; the deployment API needs complete native metadata replacement to preserve this production intent`,
       });
     if (!changesVersion && !knownNoVersion && !artifactVersion) throw new WorkerPushError(
       'Cannot classify Artifact bindings to verify complete production native metadata', {
@@ -721,8 +722,8 @@ export async function promoteWorkerProject(
       publicUrl,
       health,
       commands: {
-        logs: `xapi workers logs ${prepared.plan.workerId} --env production`,
-        rollback: `xapi workers rollback --env production --deployment <deployment-id>`,
+        logs: `${workerCli("logs")} ${prepared.plan.workerId} --env production`,
+        rollback: `${workerCli("rollback")} --env production --deployment <deployment-id>`,
       },
     };
   } catch (error) {
@@ -735,7 +736,7 @@ export async function promoteWorkerProject(
         nativeReceipts: [...nativeReceipts, ...(error instanceof NativeDeploymentError ? error.completed : [])],
         ...(error instanceof NativeDeploymentError ? { failedPhase: error.phase } : {}),
         ...error.recovery,
-      });
+      }, { cause: error });
     }
     throw new WorkerPushError(
       error instanceof Error ? error.message : "Production promotion failed",
@@ -747,6 +748,7 @@ export async function promoteWorkerProject(
         nativeReceipts: [...nativeReceipts, ...(error instanceof NativeDeploymentError ? error.completed : [])],
         ...(error instanceof NativeDeploymentError ? { failedPhase: error.phase } : {}),
       },
+      { cause: error },
     );
   }
 }
