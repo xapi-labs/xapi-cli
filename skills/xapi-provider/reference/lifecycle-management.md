@@ -77,11 +77,15 @@ on xAPI. The upstream provider may still charge.
 
 For each ID in `billing.request_ids` from the JSON call result, use the
 calling key with `npx xapi-to usage wait <request-id>`. Read `actualCostUsd`
-for the final platform charge. Zero cost does not prove a preview. Action
-aggregates billing and the CLI receipt has no preview flag. Check the
-calling key's logs in the console for the preview label. On a direct Gateway
+for the final platform charge. Zero cost does not prove a preview. On supported
+Action versions, `billing.is_preview: true` confirms a preview. If the flag
+is absent, check the calling key's logs for the preview label. On a direct Gateway
 response, check both `X-XAPI-Billing: preview` (legacy `sandbox`) and a zero
 `X-XAPI-Cost`.
+
+Disabling or closing an Agent also blocks the parent's preview access,
+including previously saved endpoint UUIDs. After re-enabling an Agent,
+rediscover the service and verify its current status and price before calling.
 
 For an Agent with a live service, `--preview` includes preview results but
 does not pin a working revision. The ordinary service host can still charge
