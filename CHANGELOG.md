@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.9](https://github.com/xapi-labs/xapi-cli/compare/v0.3.8...v0.3.9) (2026-12-24)
+
+
+### Features
+
+* **workers:** preview secret changes before applying them and protect retries when adopting a Worker ([eac2262](https://github.com/xapi-labs/xapi-cli/commit/eac2262bc57ed2221614ff42201861af7ed4c0dd))
+* **workers:** resume D1 migrations, support Time Travel and guard deployments, rollbacks and schedules ([#131](https://github.com/xapi-labs/xapi-cli/issues/131)) ([eac2262](https://github.com/xapi-labs/xapi-cli/commit/eac2262bc57ed2221614ff42201861af7ed4c0dd))
+
+
+### Bug Fixes
+
+* **skill:** explain Agent preview access, shared limits and verified billing receipts ([eac2262](https://github.com/xapi-labs/xapi-cli/commit/eac2262bc57ed2221614ff42201861af7ed4c0dd))
+* **workers:** validate schedule timeouts and retry counts and omit unspecified maxRetries ([eac2262](https://github.com/xapi-labs/xapi-cli/commit/eac2262bc57ed2221614ff42201861af7ed4c0dd))
+
 ## [0.3.8](https://github.com/xapi-labs/xapi-cli/compare/v0.3.7...v0.3.8) (2026-12-24)
 
 
