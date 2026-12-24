@@ -218,4 +218,26 @@ describe('sandbox client', () => {
       controller.signal,
     )).rejects.toThrow(/interrupted/);
   });
+
+  it('surfaces pending operation errors to stderr and includes them in wait timeout errors', async () => {
+    const stderrSpy = spyOn(process.stderr, 'write').mockImplementation((() => true) as any);
+    try {
+      fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+        id: 'box-502',
+        observedState: 'PROVISIONING',
+        operations: [{ type: 'CREATE', status: 'PENDING', error: 'Request failed with status code 502' }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })) as any;
+      await expect(client.sandboxWait(
+        { sandboxHost: 'sandbox.test.xapi.to', apiKey: 'sk-test' },
+        'box-502',
+        ['RUNNING'],
+        25,
+        5,
+      )).rejects.toThrow(/last error: CREATE PENDING: Request failed with status code 502/);
+      expect(stderrSpy).toHaveBeenCalledTimes(1);
+      expect(String(stderrSpy.mock.calls[0]?.[0])).toContain('Request failed with status code 502');
+    } finally {
+      stderrSpy.mockRestore();
+    }
+  });
 });

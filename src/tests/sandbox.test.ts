@@ -488,4 +488,41 @@ describe('sandbox commands', () => {
     expect(sandboxResultExitCode({ exitCode: 7 })).toBe(7);
     expect(sandboxResultExitCode({ exitCode: 999 })).toBe(255);
   });
+
+  it('shows public/auth port access in offerings table and nested provider names in instance rows', () => {
+    const rows = sandboxTableRows('offerings', [
+      { id: 'e2b', name: 'E2B', capabilities: { ports: true, publicPorts: true } },
+      { id: 'daytona', name: 'Daytona', capabilities: { ports: true, publicPorts: false } },
+    ]);
+    expect(rows.map((r) => r.ports)).toEqual(['public', 'auth']);
+    expect(sandboxTableRows('instances', [{
+      id: 'box-1',
+      observedState: 'RUNNING',
+      offering: { name: 'E2B Base', provider: { name: 'E2B Cloud Sandbox' } },
+    }])[0]?.provider).toBe('E2B Cloud Sandbox');
+  });
+
+  it('refuses to overwrite on file read --output without --force and overwrites with --force', async () => {
+    const { mkdtempSync, writeFileSync, readFileSync, rmSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { tmpdir } = await import('node:os');
+    const dir = mkdtempSync(join(tmpdir(), 'xapi-sbx-file-'));
+    const target = join(dir, 'out.txt');
+    writeFileSync(target, 'old');
+    const readSpy = spyOn(sandboxClient, 'sandboxFileRead').mockResolvedValue({
+      encoding: 'base64',
+      content: Buffer.from('updated').toString('base64'),
+    });
+    spies.push(readSpy);
+    try {
+      await expect(sandboxFile(['read', 'box-1', 'out.txt'], { output: target })).rejects.toThrow('err called');
+      expect(errSpy).toHaveBeenCalledWith('sandbox file read failed', expect.stringContaining('--force'));
+      expect(readFileSync(target, 'utf8')).toBe('old');
+
+      await sandboxFile(['read', 'box-1', 'out.txt'], { output: target, force: 'true' });
+      expect(readFileSync(target, 'utf8')).toBe('updated');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

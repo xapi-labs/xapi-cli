@@ -246,15 +246,20 @@ npx xapi-to sandbox file read <id> output.zip --output ./output.zip
 ```
 
 Local `--output` uses create-new semantics and refuses to overwrite an existing
-file. The CLI base64-encodes local input bytes so binary files survive transfer.
+file unless `--force` is passed. The CLI base64-encodes local input bytes so
+binary files survive transfer. For multi-file projects, pack a tarball locally,
+upload it with one `file write`, and unpack with `exec` rather than uploading
+files one by one.
 
 ## Web preview and background processes
 
 Background commands work the same way on every provider. Do not use `nohup`, `&`
-or a provider extension for this:
+or a provider extension for this. When you need a browser-openable link without
+custom auth headers, request `ports.public` (otherwise a cheaper provider such
+as Daytona may be chosen whose preview URL requires a custom token header):
 
 ```bash
-box_json="$(npx xapi-to sandbox create --capabilities exec,ports --wait)"
+box_json="$(npx xapi-to sandbox create --capabilities exec,ports.public --wait)"
 box_id="$(printf '%s' "$box_json" | jq -r '.id')"
 
 cleanup() { npx xapi-to sandbox terminate "$box_id" || true; }
@@ -381,33 +386,34 @@ offering), do not call suspend/resume; terminate and create a new instance.
 
 ## GPU jobs
 
-Request GPU resources instead of assuming a provider or model. The current
-RunPod offering is a managed GPU resource without standard `exec`/`files`, so
-inspect its declared extension and obtain connection details instead of sending
-an impossible shell command:
+Request GPU resources with `--gpu-count 1` and `--capabilities exec` instead of
+assuming a provider or model. The current RunPod RTX 4090 offering supports
+standard `exec`, `files`, and `ports`, and ships with CUDA (`nvcc`) and a
+minimal Python environment (without `torch` preinstalled — check `offerings`
+for `tools` before running). Use `sandbox run` for short GPU jobs so the
+machine is always terminated automatically, or inspect `runpod.connection_info`
+when you need SSH details:
 
 ```bash
 npx xapi-to sandbox quote \
   --gpu-count 1 \
-  --gpu-model L4 \
-  --capabilities exec \
-  --max-hourly-usd 2.00
+  --capabilities exec,tool:nvcc \
+  --max-hourly-usd 1.50
 
-npx xapi-to sandbox create \
-  --provider runpod \
+npx xapi-to sandbox run \
   --gpu-count 1 \
-  --max-hourly-usd 2.00 \
-  --wait
+  --capabilities exec \
+  --max-hourly-usd 1.50 \
+  --command 'nvidia-smi'
 
 npx xapi-to sandbox extension <id> runpod.connection_info \
-  --provider runpod \
   --input '{}'
-
-npx xapi-to sandbox terminate <id> --provider runpod
 ```
 
 GPU work is usually more expensive. Quote first, set a deliberate ceiling, use
 a command timeout, and terminate immediately after artifacts are retrieved.
+RunPod foreground `exec` stops after 25 seconds; use `--background` for longer
+GPU tasks.
 
 ## Parallel isolated instances
 

@@ -81,7 +81,9 @@ export function sandboxBaseUrl(host: string, provider?: string): string {
       throw new Error(`invalid sandbox provider: ${pin}`);
     }
     if (isLoopbackHost(url.toString())) {
-      throw new Error('provider pinning is unavailable for a localhost sandbox gateway');
+      throw new Error(
+        'provider pinning is unavailable for a localhost sandbox gateway; use --offering-id <id> (from "xapi-to sandbox offerings") instead',
+      );
     }
     const labels = url.hostname.split('.');
     const sandboxIndex = labels.indexOf('sandbox');
@@ -298,6 +300,16 @@ export async function sandboxWait(
   if (signal?.aborted) deadlineController.abort();
   else signal?.addEventListener('abort', abortFromCaller, { once: true });
   let last: SandboxDetail | undefined;
+  let lastReportedError: string | undefined;
+  const latestPendingError = (detail?: SandboxDetail): string | undefined => {
+    const ops = Array.isArray((detail as any)?.operations) ? (detail as any).operations : [];
+    for (const op of ops) {
+      if (op && ['PENDING', 'RUNNING'].includes(String(op.status)) && typeof op.error === 'string' && op.error.trim()) {
+        return `${op.type || 'OP'} ${op.status}: ${op.error.trim()}`;
+      }
+    }
+    return undefined;
+  };
   try {
     while (Date.now() < deadline) {
       if (signal?.aborted) throw new Error(`sandbox wait interrupted while waiting for ${wanted.join(' or ')}`);
@@ -317,6 +329,11 @@ export async function sandboxWait(
         throw new Error(`sandbox ${id} entered ${state} while waiting for ${wanted.join(' or ')}` +
           (last.terminationReason ? ` (termination reason: ${last.terminationReason})` : ''));
       }
+      const pendingError = latestPendingError(last);
+      if (pendingError && pendingError !== lastReportedError) {
+        lastReportedError = pendingError;
+        process.stderr.write(`[sandbox wait] ${id} state=${state} (${pendingError})\n`);
+      }
       await new Promise<void>((resolve) => {
         const done = () => {
           clearTimeout(timer);
@@ -331,8 +348,10 @@ export async function sandboxWait(
     clearTimeout(deadlineTimer);
     signal?.removeEventListener('abort', abortFromCaller);
   }
+  const finalError = latestPendingError(last) || lastReportedError;
   throw new Error(
     `sandbox ${id} did not enter ${wanted.join(' or ')} within ${timeoutMs}ms` +
-    ` (last state: ${last?.observedState || 'unknown'})`,
+    ` (last state: ${last?.observedState || 'unknown'}` +
+    (finalError ? `; last error: ${finalError}` : '') + ')',
   );
 }
