@@ -81,6 +81,7 @@ export interface PromoteWorkerProjectOptions {
   client?: PromotionClient;
   confirm?: (plan: WorkerPromotionPlan) => Promise<boolean>;
   onPlan?: (plan: WorkerPromotionPlan) => void;
+  onProgress?: (message: string) => void;
   fetchPublic?: typeof fetch;
   sleep?: (milliseconds: number) => Promise<void>;
 }
@@ -686,6 +687,7 @@ export async function promoteWorkerProject(
       prepared.plan.production.activeDeploymentId,
       false,
       workerEnvironmentContainers(project.config,"production"),
+      options.onProgress,
     );
     releasedDeploymentId = text(deployed.deployment.id);
     nativeReceipts.push(...await applyNativeDeploymentPhase(api, options.clientOptions, prepared.plan.workerId, "production", prepared.nativePlan, "AFTER_CODE"));

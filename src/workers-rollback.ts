@@ -1,17 +1,18 @@
 import { workerCli } from "./workers-follow-up.ts";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline/promises";
-import { isRetryableRequestError } from "./client.ts";
+import { HttpError } from "./client.ts";
 import type { WorkersClientOptions } from "./workers-client.ts";
 import * as workersClient from "./workers-client.ts";
-import { WorkerPushError, checkWorkerHealth } from "./workers-push.ts";
+import { WorkerPushError, checkWorkerHealth, shouldReconcileWrite } from "./workers-push.ts";
+import { waitForWorkerDeployment } from "./workers-deployment-wait.ts";
 import { loadWorkerProject } from "./workers-project.ts";
 
 type UnknownRecord = Record<string, unknown>;
-const DEPLOYMENT_TIMEOUT_MS = 3 * 60_000;
 
 export interface RollbackClient {
   getWorker(options: WorkersClientOptions, id: string): Promise<unknown>;
+  getWorkerDeployment?: typeof workersClient.getWorkerDeployment;
   rollbackWorker(
     options: WorkersClientOptions,
     id: string,
@@ -44,6 +45,7 @@ export interface RollbackWorkerProjectOptions {
   client?: RollbackClient;
   confirm?: (plan: WorkerRollbackPlan) => Promise<boolean>;
   onPlan?: (plan: WorkerRollbackPlan) => void;
+  onProgress?: (message: string) => void;
   fetchPublic?: typeof fetch;
   sleep?: (milliseconds: number) => Promise<void>;
 }
@@ -152,7 +154,7 @@ async function terminalConfirm(plan: WorkerRollbackPlan): Promise<boolean> {
   });
   try {
     const answer = await prompt.question(
-      `Roll back production code and deployment configuration to ${plan.target.deploymentId}? Data and Secrets will NOT be rolled back. [y/N] `,
+      `Roll back production code and deployment configuration to ${plan.target.deploymentId}? D1/R2/KV/DO data, Secret values, Schedules, and Queue Consumers will NOT be rolled back. [y/N] `,
     );
     return /^(?:y|yes)$/i.test(answer.trim());
   } finally {
@@ -256,7 +258,7 @@ export async function createWorkerRollbackPlan(
       (target?.providerResult as UnknownRecord | undefined)?.nativeMetadataOverrides === undefined,
     dataAndSecretsRolledBack: false,
     warning:
-      "Re-deploy the selected Artifact code, public variables, compatibility settings, required Secret names and Container configuration. D1, R2, KV, Durable Object data, Queue/Workflow state, schedules and Secret values keep their current state; Secret values are not restored from a historical value snapshot; D1 migrations are explicit commands.",
+      "Re-deploy the selected Artifact code, public variables, compatibility settings, required Secret names and Container configuration. D1, R2, KV, Durable Object data, Queue Consumers, Queue/Workflow state, schedules and Secret values keep their current state; Secret values are not restored from a historical value snapshot; D1 migrations are explicit commands.",
     requiresConfirmation: options.environment === "production",
   };
   return { plan, worker };
@@ -269,40 +271,34 @@ async function waitForActiveRollback(
   deployment: UnknownRecord,
   serverIdempotencyKey: string,
   sleep: (milliseconds: number) => Promise<void>,
+  onProgress?: (message: string) => void,
 ): Promise<UnknownRecord> {
-  const started = Date.now();
-  let current = deployment;
-  while (true) {
-    const status = text(current.status);
-    if (status === "ACTIVE") return current;
-    if (status === "FAILED") {
-      throw new WorkerPushError("Worker rollback deployment failed", {
-        workerId,
-        deploymentId: text(current.id),
-        errorCode: text(current.errorCode),
-        errorMessage: text(current.errorMessage),
-      });
-    }
-    if (status !== "DEPLOYING") {
-      throw new WorkerPushError(
-        `Worker rollback returned status ${status || "UNKNOWN"}`,
-      );
-    }
-    if (Date.now() - started >= DEPLOYMENT_TIMEOUT_MS) {
-      throw new WorkerPushError(
-        "Timed out waiting for rollback deployment to become ACTIVE",
-        { workerId, deploymentId: text(current.id) },
-      );
-    }
-    await sleep(1_000);
-    const worker = record(await api.getWorker(options, workerId), "Worker");
-    const reconciled = deploymentFromWorker(
-      worker,
-      text(current.id),
-      serverIdempotencyKey,
-    );
-    if (reconciled) current = reconciled;
-  }
+  return waitForWorkerDeployment({
+    api,
+    clientOptions: options,
+    workerId,
+    deployment,
+    idempotencyKey: serverIdempotencyKey,
+    label: "rollback deployment",
+    sleep,
+    onProgress,
+    createError: (message, recovery) => new WorkerPushError(message, recovery),
+  });
+}
+
+function isUnsupportedExpectedActiveDeploymentError(error: unknown): boolean {
+  if (!(error instanceof HttpError) || error.status !== 400) return false;
+  const body = error.responseBody as { message?: unknown } | undefined;
+  const messages = Array.isArray(body?.message)
+    ? body.message.map(String)
+    : typeof body?.message === "string"
+      ? [body.message]
+      : [error.message];
+  return messages.some(
+    (msg) =>
+      msg.includes("expectedActiveDeploymentId") &&
+      /should not exist|unknown|unexpected/i.test(msg),
+  );
 }
 
 export async function rollbackWorkerProject(
@@ -333,21 +329,40 @@ export async function rollbackWorkerProject(
       new Promise<void>((resolve) => setTimeout(resolve, milliseconds)));
 
   let deployment: UnknownRecord | undefined;
+  const baseRollbackInput = {
+    deploymentId: prepared.plan.target.deploymentId,
+    idempotencyKey,
+  };
   try {
-    deployment = record(
-      await api.rollbackWorker(
-        options.clientOptions,
-        prepared.plan.workerId,
-        prepared.plan.environment,
-        {
-          deploymentId: prepared.plan.target.deploymentId,
-          idempotencyKey,
-        },
-      ),
-      "Rollback deployment",
-    );
+    try {
+      deployment = record(
+        await api.rollbackWorker(
+          options.clientOptions,
+          prepared.plan.workerId,
+          prepared.plan.environment,
+          {
+            ...baseRollbackInput,
+            expectedActiveDeploymentId: prepared.plan.current.deploymentId,
+          },
+        ),
+        "Rollback deployment",
+      );
+    } catch (error) {
+      if (!isUnsupportedExpectedActiveDeploymentError(error)) throw error;
+      // Older backends with forbidNonWhitelisted reject the new optional field
+      // before entering rollback(). Retry once without it (zero prior mutation).
+      deployment = record(
+        await api.rollbackWorker(
+          options.clientOptions,
+          prepared.plan.workerId,
+          prepared.plan.environment,
+          baseRollbackInput,
+        ),
+        "Rollback deployment",
+      );
+    }
   } catch (error) {
-    if (!isRetryableRequestError(error)) throw error;
+    if (!shouldReconcileWrite(error)) throw error;
     const worker = record(
       await api.getWorker(options.clientOptions, prepared.plan.workerId),
       "Worker",
@@ -364,6 +379,7 @@ export async function rollbackWorkerProject(
     deployment,
     serverIdempotencyKey,
     wait,
+    options.onProgress,
   );
   const deploymentIdentityResult = deploymentIdentity(
     active,

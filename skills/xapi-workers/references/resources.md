@@ -167,7 +167,7 @@ Omitted Queue consumers remain unchanged and appear as manual state when absent 
 xapi workers resources queue-consumer disable <worker-id> <resource-id> --env preview
 ```
 
-Cron intent follows [Wrangler semantics](https://developers.cloudflare.com/workers/configuration/cron-triggers/): omission preserves triggers; an explicit `crons` array synchronizes this project's owned scheduled-handler triggers, including `[]` to clear them. Manual platform HTTP schedules are separate and remain unchanged; pause those explicitly by schedule ID only when intended.
+Cron intent follows [Wrangler semantics](https://developers.cloudflare.com/workers/configuration/cron-triggers/) per environment: `env.<preview|production>.triggers.crons` overrides the top level. Omission preserves triggers. An explicit `crons` array is that environment's desired state: `push` and `promote` re-enable every declared cron, including one paused by schedule ID, and disable owned triggers it omits; `[]` disables them all. To keep preview schedules off, declare `env.preview.triggers.crons: []` rather than pausing them by ID. An `env` section does not inherit bindings or vars, so repeat them there. Manual platform HTTP schedules are separate and remain unchanged; pause those explicitly by schedule ID only when intended.
 
 `tail_consumers` maps an owned xAPI Worker slug or ID to its physical script in the platform dispatch namespace. `environment` may explicitly select preview or production; omission selects the producer's xAPI environment. Cross-environment references within the same owner are supported. The calling API key's existing Worker scope also applies to the target. The platform metering Tail is retained; `tail_consumers: []` clears only user Tail consumers. Referencing a Worker creates no duplicate resource or retention hold. Rollback snapshots capture the target Worker ID so later slug reuse does not redirect logs. Verify native Tail CPU settlement and pause behavior separately; a binding/configuration receipt does not establish actual execution or billing. Service/RPC, Secret Store and observability destinations still need their own verified ownership mapping.
 
@@ -247,6 +247,42 @@ Failure/interruption retains completed and potentially incomplete files. Only
 verified completed entries are usable; a missing final completed result means
 an incomplete export. R2 has no resume flag: explicitly restart into a new
 directory. D1 resumes the server job, never local partial bytes.
+
+## D1 Time Travel (point-in-time restore)
+
+Production-version managed D1 databases retain up to 30 days of point-in-time
+bookmarks without an extra xAPI storage fee. Inspect a bookmark or restore a
+bound D1 database explicitly:
+
+```sh
+xapi workers d1 time-travel info [worker-id] --env preview --binding DB [--timestamp 2026-12-18T00:00:00Z]
+xapi workers d1 time-travel restore [worker-id] --env preview --binding DB --bookmark <bookmark>
+xapi workers d1 time-travel restore [worker-id] --env preview --binding DB --timestamp 1766000000 --yes
+```
+
+`info` requires `workers:read`; `restore` requires `workers:write` and explicit
+confirmation (`confirm: true` on the API; interactive prompt or `--yes` in CLI).
+Unix timestamps in seconds (9–11 digits) are normalized to ISO 8601 UTC before
+calling the backend. `migrations apply` automatically records a pre-migration
+bookmark before executing pending SQL files (skipped when no pending migrations
+exist, and gracefully degraded to `null` on older backends or unsupported alpha
+databases) and prints the ready-to-run `restoreCommand` in both success and
+failure receipts.
+
+**Limitations:**
+
+- **In-place overwrite:** Restore replaces the current database state in place;
+  save the returned `previousBookmark` / `undoCommand` to revert a mistaken restore.
+- **Cancels in-flight queries:** Active queries on the database are aborted during restore.
+- **30-day window:** Cloudflare Time Travel retains history for up to 30 days on
+  production-version D1 databases (alpha D1 databases are rejected).
+- **Code is not rolled back:** Restore does not roll back Worker code, Secrets,
+  or Schedules; recheck `xapi workers d1 migrations plan` and Worker code compatibility.
+- **Deleted databases cannot be restored:** Deleting the D1 resource permanently
+  removes Time Travel history.
+- **Mutual exclusion:** Restore conflicts (`HTTP 409`) with in-progress D1
+  migrations, deployments, resource deletions, and active `PENDING` D1 exports,
+  and starting a new D1 export conflicts while a restore is in progress.
 
 Direct descriptors require GET, unexpired `expiresAt`, HTTPS at
 `.r2.cloudflarestorage.com`, no explicit port/credentials/redirect, and only

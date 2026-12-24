@@ -295,3 +295,66 @@ test("backend Cron rejection is returned without altering its expression or repl
  },'AFTER_CODE')).rejects.toThrow('CF cron invalid expression');
  expect(sent).toEqual(['0 18 * * MON#2']);
 });
+
+test("config sync keeps Wrangler config as source of truth and warns when pausing or re-enabling declared crons", async () => {
+  const { createHash } = await import("node:crypto");
+  const { planWorkerNativeEvents, wranglerCronPauseWarning } = await import("../workers-native-events.ts");
+  const nameOf = (cron: string) => "Wrangler cron " + createHash("sha256").update(cron).digest("hex").slice(0, 16);
+  const base = { environment: "PREVIEW", handler: "scheduled", timezone: "UTC" };
+  const updates: any[] = [];
+  const rows = [
+    { ...base, id: "paused", name: nameOf("0 * * * *"), cron: "0 * * * *", enabled: false },
+    { ...base, id: "dropped", name: nameOf("9 * * * *"), cron: "9 * * * *", enabled: true },
+    { environment: "PREVIEW", handler: "http", timezone: "UTC", id: "manual-http", name: "daily-report", cron: "0 8 * * *", enabled: false },
+  ];
+  const api = {
+    async listWorkerResources() { return []; },
+    async listWorkerSchedules() { return rows; },
+    async createWorkerSchedule() { throw new Error("unexpected create"); },
+    async updateWorkerSchedule(...args: any[]) {
+      updates.push(args.slice(2));
+      return { id: args[2] };
+    },
+  };
+  const receipts = await applyNativeDeploymentPhase(api, options, "worker", "preview",
+    { d1Migrations: [], consumers: [], crons: ["0 * * * *"], cronsConfigured: true }, "AFTER_CODE");
+  expect(updates).toEqual([
+    ["dropped", { enabled: false }],
+    ["paused", { enabled: true }],
+  ]);
+  expect(receipts).toHaveLength(2);
+
+  // Pausing a Wrangler-declared cron emits a config-first warning; manual HTTP schedules do not.
+  expect(wranglerCronPauseWarning(rows[0])).toContain("env.preview.triggers.crons = []");
+  expect(wranglerCronPauseWarning(rows[2])).toBeUndefined();
+
+  // Plan output warns clearly when deployment will re-enable a disabled declared cron.
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { importWranglerProject } = await import("../workers-wrangler-import.ts");
+  const { loadWorkerProject } = await import("../workers-project.ts");
+  const root = mkdtempSync(join(tmpdir(), "xapi-cron-plan-"));
+  try {
+    writeFileSync(join(root, "worker.js"), "export default { async scheduled() {}, fetch() { return new Response('ok'); } };");
+    writeFileSync(join(root, "wrangler.jsonc"), JSON.stringify({
+      name: "cron-demo",
+      main: "worker.js",
+      compatibility_date: "2026-09-20",
+      triggers: { crons: ["0 * * * *"] },
+    }));
+    importWranglerProject({ cwd: root, wranglerPath: join(root, "wrangler.jsonc") });
+    const project = loadWorkerProject(root);
+    project.config.workerId = "worker";
+    const planned = await planWorkerNativeEvents(project, "preview", [], {
+      listWorkerResources: async () => [],
+      listWorkerSchedules: async () => rows,
+    }, options);
+    const cronPlan = planned.find((item) => item.key === "cron:0 * * * *");
+    expect(cronPlan?.operation).toBe("UPDATE");
+    expect(cronPlan?.message).toContain("deployment will re-enable it");
+    expect(cronPlan?.message).toContain("env.preview.triggers.crons = []");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

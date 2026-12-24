@@ -58,7 +58,10 @@ import {
 } from "../workers-inspect-output.ts";
 import { loadWorkerProject, WorkerProjectConfigError } from "../workers-project.ts";
 import { WorkerProjectBuildError } from "../workers-project-build.ts";
+import { wranglerCronPauseWarning } from "../workers-native-events.ts";
 import { planD1Migrations, publicD1MigrationPlan, applyD1Migrations, D1MigrationError } from "../workers-d1-migrations.ts";
+import { applyWorkerSecretsWithPlan, formatWorkerSecretsPlan } from "../workers-secrets-plan.ts";
+import { inspectD1TimeTravel, restoreD1TimeTravel } from "../workers-d1-time-travel.ts";
 import { exportWorkerData, DataExportError } from '../workers-data-export.ts';
 
 export const WORKERS_HELP = `xapi-to workers - Deploy and manage xAPI-hosted Cloudflare Workers
@@ -89,6 +92,10 @@ INSPECTION AND OPERATIONS
   d1 migrations apply --binding NAME --env preview|production [--config PATH]
     plan lists local SQL only; apply explicitly changes the selected remote D1.
     push/promote do not execute SQL. Code rollback does not undo database changes.
+  d1 time-travel info [worker-id] --env preview|production --binding NAME [--timestamp ISO|UNIX] [--config PATH]
+  d1 time-travel restore [worker-id] --env preview|production --binding NAME (--bookmark BM | --timestamp ISO|UNIX) [--yes] [--non-interactive] [--config PATH]
+    Point-in-time restore overwrites D1 in place, cancels in-flight queries, retains
+    up to 30 days of history, and does not roll back Worker code.
   list
   get <worker-id>
   inspect [worker-id] --env preview|production
@@ -137,7 +144,7 @@ RESOURCES, BILLING, AND LIFECYCLE
   secrets list <worker-id> --env preview|production
   secrets status <worker-id> --env preview|production
   secrets set <worker-id> <NAME> --env ENV (--from-env VARIABLE | --stdin | --env-file .env)
-  secrets apply <worker-id> --env ENV --env-file .env [--delete OLD_NAME,OTHER_NAME]
+  secrets apply <worker-id> --env ENV [--env-file .env] [--delete OLD_NAME,OTHER_NAME] [--dry-run] [--yes] [--non-interactive]
   secrets delete <worker-id> <NAME> --env ENV --yes
   provider-status
   capabilities
@@ -682,10 +689,89 @@ async function runWorkersCommand(
   }
   switch (command) {
     case "d1": {
-      assertFlags(flags, ["env", "binding", "config"]);
       const [group, action, ...extra] = rest;
+      if (group === "time-travel") {
+        if (action === "info") {
+          assertFlags(flags, ["env", "binding", "timestamp", "config"]);
+          if (extra.length > 1) {
+            err("usage: workers d1 time-travel info [worker-id] --env preview|production --binding NAME [--timestamp ISO|UNIX] [--config PATH]");
+          }
+          if (flags.config === "true" || flags.config === "") err("--config requires a path");
+          if (flags.timestamp === "true" || flags.timestamp === "") err("--timestamp requires an ISO 8601 timestamp or Unix seconds");
+          const env = environment(flags.env) as "preview" | "production";
+          const binding = required(flags.binding, "--binding");
+          try {
+            const workerId =
+              extra[0] || loadWorkerProject(process.cwd(), flags.config).config.workerId;
+            if (!workerId) {
+              err("Project has no workerId; pass <worker-id> or link an existing Worker first");
+            }
+            output(
+              await inspectD1TimeTravel(client, options(), {
+                workerId,
+                environment: env,
+                bindingName: binding,
+                timestamp: flags.timestamp,
+              }),
+              flags.format as OutputFormat | undefined,
+            );
+          } catch (error) {
+            workerOperationError(error, "D1 Time Travel info failed");
+          }
+          return;
+        }
+        if (action === "restore") {
+          assertFlags(flags, [
+            "env",
+            "binding",
+            "bookmark",
+            "timestamp",
+            "yes",
+            "non-interactive",
+            "config",
+          ]);
+          if (extra.length > 1) {
+            err("usage: workers d1 time-travel restore [worker-id] --env preview|production --binding NAME (--bookmark BM | --timestamp ISO|UNIX) [--yes] [--non-interactive] [--config PATH]");
+          }
+          if (flags.config === "true" || flags.config === "") err("--config requires a path");
+          if (flags.bookmark === "true" || flags.bookmark === "") err("--bookmark requires a D1 bookmark");
+          if (flags.timestamp === "true" || flags.timestamp === "") err("--timestamp requires an ISO 8601 timestamp or Unix seconds");
+          if (flags.yes && flags.yes !== "true") err("--yes does not accept a value");
+          if (flags["non-interactive"] && flags["non-interactive"] !== "true") {
+            err("--non-interactive does not accept a value");
+          }
+          const env = environment(flags.env) as "preview" | "production";
+          const binding = required(flags.binding, "--binding");
+          try {
+            const workerId =
+              extra[0] || loadWorkerProject(process.cwd(), flags.config).config.workerId;
+            if (!workerId) {
+              err("Project has no workerId; pass <worker-id> or link an existing Worker first");
+            }
+            const result = await restoreD1TimeTravel(client, options(), {
+              workerId,
+              environment: env,
+              bindingName: binding,
+              bookmark: flags.bookmark,
+              timestamp: flags.timestamp,
+              yes: flags.yes === "true",
+              nonInteractive: flags["non-interactive"] === "true",
+              onWarning: (message) => console.error(message),
+            });
+            if (result.undoCommand) {
+              console.error(`Undo restore with: ${result.undoCommand}`);
+            }
+            output(result, flags.format as OutputFormat | undefined);
+          } catch (error) {
+            workerOperationError(error, "D1 Time Travel restore failed");
+          }
+          return;
+        }
+        err("usage: workers d1 time-travel <info|restore> [worker-id] --env preview|production --binding NAME ...");
+      }
+      assertFlags(flags, ["env", "binding", "config"]);
       if (group !== "migrations" || !["plan", "apply"].includes(action) || extra.length)
-        err("usage: workers d1 migrations plan|apply --binding NAME --env preview|production [--config PATH]");
+        err("usage: workers d1 <migrations|time-travel|export> ...");
       if (flags.config === "true" || flags.config === "") err("--config requires a path");
       const env = environment(flags.env) as "preview" | "production";
       const binding = required(flags.binding, "--binding");
@@ -992,6 +1078,7 @@ async function runWorkersCommand(
             clientOptions: options(),
             nonInteractive,
             retentionPriceVersion: flags["retention-price-version"],
+            onProgress: (message) => console.error(message),
             onPlan: nonInteractive ? undefined : (plan) => output(plan),
           }),
         );
@@ -1043,6 +1130,7 @@ async function runWorkersCommand(
             configPath: flags.config,
             clientOptions: options(),
             nonInteractive,
+            onProgress: (message) => console.error(message),
             onPlan: nonInteractive ? undefined : (plan) => {
               if ((flags.format || getFormat()) === 'json') console.error(JSON.stringify(plan));
               else output(plan, flags.format as OutputFormat | undefined);
@@ -1633,6 +1721,32 @@ async function runWorkersCommand(
             err("--body must be valid JSON");
           }
         }
+        let timeoutMs = 30000;
+        if (flags["timeout-ms"] !== undefined) {
+          const raw = flags["timeout-ms"].trim();
+          timeoutMs = Number(raw);
+          if (
+            !raw ||
+            !Number.isInteger(timeoutMs) ||
+            timeoutMs < 1000 ||
+            timeoutMs > 120000
+          ) {
+            err("--timeout-ms must be an integer between 1000 and 120000");
+          }
+        }
+        let maxRetries: number | undefined;
+        if (flags["max-retries"] !== undefined) {
+          const raw = flags["max-retries"].trim();
+          maxRetries = Number(raw);
+          if (
+            !raw ||
+            !Number.isInteger(maxRetries) ||
+            maxRetries < 0 ||
+            maxRetries > 5
+          ) {
+            err("--max-retries must be an integer between 0 and 5");
+          }
+        }
         output(
           await client.createWorkerSchedule(options(), id, {
             name: required(flags.name, "--name"),
@@ -1642,10 +1756,8 @@ async function runWorkersCommand(
             timezone: flags.timezone || "UTC",
             method: (flags.method || "POST").toUpperCase(),
             body,
-            timeoutMs: flags["timeout-ms"]
-              ? Number(flags["timeout-ms"])
-              : 30000,
-            maxRetries: flags["max-retries"] ? Number(flags["max-retries"]) : null,
+            timeoutMs,
+            ...(maxRetries !== undefined ? { maxRetries } : {}),
           }),
         );
         return;
@@ -1684,14 +1796,17 @@ async function runWorkersCommand(
           err(
             `usage: xapi-to workers schedules ${action} <worker-id> <schedule-id>`,
           );
-        output(
-          await client.updateWorkerSchedule(
-            options(),
-            scheduleArgs[0],
-            scheduleArgs[1],
-            { enabled: action === "resume" },
-          ),
+        const updated = await client.updateWorkerSchedule(
+          options(),
+          scheduleArgs[0],
+          scheduleArgs[1],
+          { enabled: action === "resume" },
         );
+        if (action === "pause") {
+          const warning = wranglerCronPauseWarning(updated);
+          if (warning) console.error(warning);
+        }
+        output(updated);
         return;
       }
       if (action === "delete") {
@@ -2012,18 +2127,36 @@ async function runWorkersCommand(
         return;
       }
       if(action==="apply") {
-        assertFlags(flags,["env","env-file","delete"]);
-        const id=oneId(secretArgs,"usage: xapi-to workers secrets apply <worker-id> --env ENV --env-file .env [--delete NAME,NAME]");
-        if(!flags['env-file']||flags['env-file']==='true')err('--env-file requires a path');
-        const values=parseWorkerSecretEnv(await readFile(resolve(flags['env-file']),'utf8'));
-        const deletes=(flags.delete&&flags.delete!=='true'?flags.delete.split(',').map(name=>name.trim()).filter(Boolean):[]);
-        if(!Object.keys(values).length&&!deletes.length)err('secret apply input is empty');
+        assertFlags(flags,["env","env-file","delete","yes","non-interactive","dry-run"]);
+        const id=oneId(secretArgs,"usage: xapi-to workers secrets apply <worker-id> --env ENV [--env-file .env] [--delete NAME,NAME] [--dry-run] [--yes] [--non-interactive]");
+        for (const flag of ["yes", "non-interactive", "dry-run"]) {
+          if (flags[flag] && flags[flag] !== "true") err(`--${flag} does not accept a value`);
+        }
+        if(flags['env-file']==='true'||flags['env-file']==='')err('--env-file requires a path');
+        if(flags.delete==='true'||flags.delete==='')err('--delete requires a comma-separated list of secret names');
+        const values=flags['env-file']?parseWorkerSecretEnv(await readFile(resolve(flags['env-file']),'utf8')):Object.create(null);
+        const deletes=(flags.delete?flags.delete.split(',').map(name=>name.trim()).filter(Boolean):[]);
+        if(!Object.keys(values).length&&!deletes.length)err('secret apply input is empty; provide --env-file and/or --delete');
         const duplicates=deletes.filter(name=>Object.hasOwn(values,name));
         if(duplicates.length)err(`cannot set and delete the same secret: ${duplicates.join(', ')}`);
-        output(await client.applyWorkerSecrets(options(),id,environment(flags.env),[
-          ...Object.entries(values).map(([name,value])=>({name,value})),
-          ...deletes.map(name=>({name,delete:true})),
-        ]));
+        const selectedEnv = environment(flags.env) as "preview" | "production";
+        const activeFormat = (flags.format || getFormat()) as OutputFormat;
+        const result = await applyWorkerSecretsWithPlan({
+          workerId: id,
+          environment: selectedEnv,
+          values,
+          deletes,
+          clientOptions: options(),
+          client,
+          dryRun: flags["dry-run"] === "true",
+          yes: flags.yes === "true",
+          nonInteractive: flags["non-interactive"] === "true",
+          onPlan: (plan) => {
+            if (activeFormat === "json") console.error(JSON.stringify(plan));
+            else console.error(formatWorkerSecretsPlan(plan));
+          },
+        });
+        output(result, flags.format as OutputFormat | undefined);
         return;
       }
       if (action === "delete") {

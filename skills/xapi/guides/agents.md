@@ -131,6 +131,10 @@ services. Agents cannot preview their parent or siblings. The parent and its
 Agents share the creator quota. A preview has zero platform cost, but the
 upstream provider may charge. Without the flag, Action omits previews.
 
+Disabling or closing an Agent also blocks the parent's preview access,
+including previously saved endpoint UUIDs. After re-enabling an Agent,
+rediscover the service and verify its current status and price before calling.
+
 For a preview-only service, set `SERVICE_ID`, choose `ACTION_ID` from the
 list, then set `INPUT_JSON` to match the schema returned by `get`.
 
@@ -145,4 +149,6 @@ be billed. For a specific revision use **Agents → Services → Service preview
 in the console where available. Check the calling key's logs for the
 preview label. For each ID in `billing.request_ids`, use the same key with
 `npx xapi-to usage wait <request-id>` to read the final `actualCostUsd`.
-Zero cost does not prove a preview.
+Zero cost does not prove a preview. On supported Action versions, only
+`billing.is_preview: true` confirms a preview in the JSON receipt. Older
+versions may omit it.
