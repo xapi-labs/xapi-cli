@@ -1,0 +1,3 @@
+# Administrator balance reads
+
+Only use a separately authorized, environment-specific Admin Key with `admin:balance:read` for administrator balance reads. Send it as `XAPI-KEY` to the authorized API host. The HTTP endpoints are `GET /api/admin/balances/{userId}` and the suffixes `/availability`, `/statistics`, `/history` and `/operations/{id}`. History omits metered activity by default. Pass `types=all` to include it and use the returned `next` as the URL-encoded `cursor`. Keep exact USD strings intact and treat null availability as unknown. Do not expose keys or internal notes. Adjustments and reversals require the human administrator in the Admin UI. Never automate them or use an administrator session to submit them.
