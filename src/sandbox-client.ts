@@ -274,6 +274,16 @@ export const sandboxStateAction = (
   { method: 'POST', body },
 );
 
+export const sandboxSnapshot = (
+  opts: SandboxClientOptions,
+  id: string,
+  body: { idempotencyKey?: string } = {},
+) => sandboxRequest<any>(
+  opts,
+  `/v1/sandboxes/${encodeURIComponent(id)}/snapshot`,
+  { method: 'POST', body },
+);
+
 export const sandboxAudit = (
   opts: SandboxClientOptions,
   id: string,

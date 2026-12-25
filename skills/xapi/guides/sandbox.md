@@ -45,6 +45,7 @@ declares their schemas, limits, state effects, and billing behavior.
 | Inspect price/capabilities     | `offerings`, `quote`           | No instance created      |
 | Publish a temporary port       | `port` after starting a server | Terminate afterward      |
 | Pause a reusable workspace     | `suspend`                      | Storage may keep billing |
+| Capture a point-in-time image  | `snapshot`                     | Auto-cleaned on terminate where supported |
 | Inspect prior work/cost        | `history`, `get`, `audit`      | Read-only                |
 
 Prefer `sandbox run` whenever the task fits one remote shell command. A shorter
@@ -128,24 +129,29 @@ short-lived; create promptly or quote again.
 ## One-shot execution
 
 `sandbox run` performs quote → create → wait for `RUNNING` → exec → terminate →
-read final cost. Its default price ceiling is `$0.20/hour`:
+read final cost. Its default price ceiling is `$0.20/hour` for CPU runs; when
+requesting a GPU (`--gpu-count`, `--gpu-model`, `--capabilities gpu`, or
+`--provider runpod`), the `$0.20/hour` default is omitted unless you pass
+`--max-hourly-usd` explicitly:
 
 ```bash
 npx xapi-to sandbox run \
   --capabilities exec \
+  --env '{"APP_ENV":"ci"}' \
   --command 'python3 -c "print(sum(range(1000)))"' \
   --format pretty
 ```
 
-Arguments after a bare `--` are joined into the remote command:
+Positional arguments after a bare `--` are POSIX shell-quoted automatically:
 
 ```bash
-npx xapi-to sandbox run -- node --version
+npx xapi-to sandbox run -- python3 -c "print(6 * 7)"
 ```
 
 Read these output fields first:
 
-- `result.exitCode`, `result.stdout`, `result.stderr`: remote result;
+- `provider`: the resolved provider name that actually ran the command;
+- `result.exitCode`, `result.stdout`, `result.stderr`: remote result (also printed below the summary table under `--format table`);
 - `cleanup.operationStatus`, `cleanup.state`: teardown result;
 - `finalState`: should be `TERMINATED` (or provider-terminal `FAILED`);
 - `totalCost`: service-calculated cost, not a client estimate;
@@ -376,7 +382,12 @@ npx xapi-to sandbox offerings --format pretty
 npx xapi-to sandbox suspend <id>
 npx xapi-to sandbox get <id>
 npx xapi-to sandbox resume <id>
+npx xapi-to sandbox snapshot <id>
 ```
+
+Use `sandbox snapshot <id>` only on offerings that declare `capabilities.snapshot`
+(shown in `sandbox offerings --format table`). Providers with automatic cleanup
+remove owned snapshots when the instance is terminated.
 
 The CLI waits for `SUSPENDED` and `RUNNING` by default. Files may persist while
 memory/processes do not; rely on the selected offering's declared lifecycle

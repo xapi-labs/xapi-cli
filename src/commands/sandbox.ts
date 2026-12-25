@@ -31,6 +31,7 @@ LIFECYCLE
   logs <id> <command-id> [--wait]   Status, exit code, and recent output
   kill <id> <command-id>            Stop a background command and its children
   suspend|resume|terminate <id>     Change state and wait for completion
+  snapshot <id>                     Create a snapshot (when offering supports it)
 
 FILES, PORTS, AUDIT
   file write <id> <remote> --file <local>
@@ -42,7 +43,7 @@ FILES, PORTS, AUDIT
   audit <id> [--kind operations|events|usageSegments|billingPeriods]
 
 SELECTION FLAGS
-  --provider auto|daytona|cf-edge|e2b|runpod|modal|vc-sandbox|fly|blaxel|cubesandbox
+  --provider auto|daytona|cf-edge|e2b|runpod|modal|vc-sandbox
                                       Pin a provider gateway (default: auto)
   --capabilities exec,files,ports   Required capabilities, including
                                       ports.public              browser URL without auth headers
@@ -55,7 +56,7 @@ SELECTION FLAGS
   --regions a,b                     Allowed regions
   --min-runtime 24h                 Minimum documented continuous runtime
   --requirements <json>             Complete requirements object
-  --max-hourly-usd N                Price ceiling (sandbox run default: 0.20)
+  --max-hourly-usd N                Price ceiling (sandbox run default: 0.20 for CPU; omitted for GPU)
 
   Without --provider, --offering-id or --quote-id, xAPI picks the cheapest
   match and moves to the next one if that provider cannot start a machine.
@@ -90,7 +91,7 @@ EXAMPLES
 type SandboxCommand =
   | 'offerings' | 'quote' | 'list' | 'history' | 'get' | 'create' | 'wait'
   | 'exec' | 'ps' | 'logs' | 'kill' | 'file' | 'port' | 'extension' | 'audit' | 'suspend' | 'resume'
-  | 'terminate' | 'run';
+  | 'snapshot' | 'terminate' | 'run';
 
 const SANDBOX_COMMAND_HELP: Record<SandboxCommand, string> = {
   offerings: `USAGE
@@ -203,6 +204,11 @@ Check offering lifecycle support before suspending; storage may continue billing
   resume: `USAGE
   xapi-to sandbox resume <id> [--no-wait] [--idempotency-key KEY]
     [--wait-timeout 5m] [--interval 2s]`,
+  snapshot: `USAGE
+  xapi-to sandbox snapshot <id> [--idempotency-key KEY] [--format json|pretty|table]
+
+Creates a snapshot when the offering declares capabilities.snapshot.
+Providers with automatic cleanup remove owned snapshots on terminate.`,
   terminate: `USAGE
   xapi-to sandbox terminate <id> [--no-wait] [--idempotency-key KEY]
     [--wait-timeout 5m] [--interval 2s]
@@ -213,9 +219,10 @@ Waits for TERMINATED or FAILED by default.`,
   xapi-to sandbox run [selection flags] -- <command...>
 
 RUN FLAGS
-  --max-hourly-usd N                Hard ceiling (default: 0.20)
+  --max-hourly-usd N                Hard ceiling (default: 0.20 for CPU; omitted when requesting GPU)
   --timeout SECONDS                 Remote command timeout (default: 60)
   --cwd PATH                        Remote working directory
+  --env '{"NAME":"value"}'          Environment variables for the remote command
   --metadata <json>                 Instance metadata for audit correlation
   --idempotency-key KEY             Stable create retry key
   --wait-timeout 5m  --interval 2s  Lifecycle polling controls
@@ -225,9 +232,10 @@ RUN FLAGS
   --verbose                         Include the full offering in the output
   --keep                            Keep the instance running and billing
 
-Runs quote -> create -> wait -> exec -> terminate. Cleanup also runs after
-command failure, SIGINT, or SIGTERM; the server-side lifetime covers a CLI
-that is killed or loses the network.`,
+Runs quote -> create -> wait -> exec -> terminate. Positional tokens after --
+are POSIX shell-quoted automatically. Cleanup also runs after command failure,
+SIGINT, or SIGTERM; the server-side lifetime covers a CLI that is killed or
+loses the network.`,
 };
 
 const COMMON_FLAGS = ['help', 'host', 'provider', 'format'] as const;
@@ -262,7 +270,7 @@ function validateFlags(
   }
 }
 
-type SandboxTableView = 'offerings' | 'quote' | 'instances' | 'detail' | 'run';
+type SandboxTableView = 'offerings' | 'quote' | 'instances' | 'detail' | 'run' | 'snapshot';
 
 function collection(data: any): any[] {
   if (Array.isArray(data)) return data;
@@ -276,12 +284,26 @@ function capability(value: any, name: string): string {
   return enabled === true ? 'yes' : enabled === false ? 'no' : '';
 }
 
+function providerName(item: any): string | undefined {
+  const raw = item?.provider?.name
+    || item?.offering?.provider?.name
+    || item?.providerName
+    || (typeof item?.provider === 'string' ? item.provider : undefined);
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+}
+
+function numericHourlyUsd(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
+}
+
 /** Produce compact, stable rows instead of truncating nested Sandbox JSON. */
 export function sandboxTableRows(view: SandboxTableView, data: any): Record<string, unknown>[] {
   if (view === 'offerings') {
-    return collection(data).map((item) => ({
+    const rows = collection(data).map((item) => ({
       id: item.id,
       name: item.name,
+      provider: providerName(item) || '',
       cpu: item.resources?.cpu,
       memoryGiB: item.resources?.memoryGiB,
       volumeGiB: item.resources?.volumeGiB,
@@ -294,19 +316,26 @@ export function sandboxTableRows(view: SandboxTableView, data: any): Record<stri
       ports: item.capabilities?.ports === true
         ? (item.capabilities?.publicPorts === true ? 'public' : item.capabilities?.publicPorts === false ? 'auth' : 'yes')
         : capability(item, 'ports'),
+      snapshot: capability(item, 'snapshot'),
       suspend: item.lifecycle?.suspension?.supported === true ? 'yes' : 'no',
       hourlyUsd: item.billing?.estimatedHourlyUsdByState?.RUNNING,
       extensions: Array.isArray(item.capabilities?.extensionIds)
         ? item.capabilities.extensionIds.join(',')
         : '',
     }));
+    return rows.sort((a, b) => {
+      const aPrice = numericHourlyUsd(a.hourlyUsd);
+      const bPrice = numericHourlyUsd(b.hourlyUsd);
+      if (aPrice === bPrice) return 0;
+      return aPrice - bPrice;
+    });
   }
   if (view === 'quote') {
     return collection(data).map((item) => ({
       quoteId: item.quoteId || item.id,
       offeringId: item.offeringId || item.offering?.id,
       offering: item.offering?.name || item.offeringName,
-      provider: item.provider?.name || item.offering?.provider?.name || item.providerName || item.provider,
+      provider: providerName(item),
       hourlyUsd: item.estimatedHourlyUsd || item.hourlyUsd
         || item.offering?.billing?.estimatedHourlyUsdByState?.RUNNING,
       expiresAt: item.expiresAt,
@@ -324,13 +353,22 @@ export function sandboxTableRows(view: SandboxTableView, data: any): Record<stri
       totalCost: item.totalCost,
     }));
   }
+  if (view === 'snapshot') {
+    return collection(data).map((item) => ({
+      operationId: item.id,
+      status: item.status,
+      snapshotId: item.result?.snapshotId || item.input?.snapshotResult?.snapshotId || '',
+      name: item.result?.name || item.input?.snapshotResult?.name || '',
+      completedAt: item.completedAt || '',
+    }));
+  }
   return collection(data).map((item) => ({
     id: item.id || item.instanceId,
     state: item.observedState || item.state || item.finalState,
     desiredState: item.desiredState,
     terminationReason: item.terminationReason,
     offering: item.offering?.name || item.offeringName || item.offeringId,
-    provider: item.provider?.name || item.offering?.provider?.name || item.providerName || item.provider,
+    provider: providerName(item),
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
     totalCost: item.totalCost,
@@ -345,6 +383,17 @@ function sandboxOutput(
   const format = (flags.format || getFormat()) as 'json' | 'pretty' | 'table';
   if (format === 'table') {
     output(sandboxTableRows(view, data), 'table');
+    if (view === 'run') {
+      const runResult = (data as any)?.result;
+      const stdoutText = typeof runResult?.stdout === 'string' ? runResult.stdout : '';
+      const stderrText = typeof runResult?.stderr === 'string' ? runResult.stderr : '';
+      if (stdoutText) {
+        process.stdout.write(`\nstdout:\n${stdoutText.endsWith('\n') ? stdoutText : `${stdoutText}\n`}`);
+      }
+      if (stderrText) {
+        process.stdout.write(`\nstderr:\n${stderrText.endsWith('\n') ? stderrText : `${stderrText}\n`}`);
+      }
+    }
     return;
   }
   output(data, flags.format as 'json' | 'pretty' | undefined);
@@ -508,11 +557,40 @@ function waitSettings(flags: Record<string, string>) {
   };
 }
 
-function commandFrom(args: string[], flags: Record<string, string>, usage: string): string {
+const SAFE_SHELL_TOKEN = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+/** POSIX single-quote a token when it is empty or contains whitespace/metacharacters. */
+export function shellQuoteToken(token: string): string {
+  if (token.length === 0) return "''";
+  if (SAFE_SHELL_TOKEN.test(token)) return token;
+  return `'${token.replace(/'/g, `'\\''`)}'`;
+}
+
+export function commandFrom(args: string[], flags: Record<string, string>, usage: string): string {
   const fromFlag = flagValue(flags, 'command');
-  const command = fromFlag ?? args.join(' ');
+  const command = fromFlag !== undefined
+    ? fromFlag
+    : args.length === 1
+      ? args[0]
+      : args.map(shellQuoteToken).join(' ');
   if (!command.trim()) err(usage);
   return command;
+}
+
+function requestsGpu(flags: Record<string, string>, requirements: SandboxRequirements): boolean {
+  if (flagValue(flags, 'gpu-count') !== undefined || flagValue(flags, 'gpu-model') !== undefined) {
+    return true;
+  }
+  if (requirements.gpu && (Number(requirements.gpu.count) > 0 || Boolean(requirements.gpu.model))) {
+    return true;
+  }
+  if (Array.isArray(requirements.capabilities) && requirements.capabilities.includes('gpu')) {
+    return true;
+  }
+  if (flagValue(flags, 'provider') === 'runpod') {
+    return true;
+  }
+  return false;
 }
 
 function envFrom(flags: Record<string, string>): Record<string, string> | undefined {
@@ -961,17 +1039,47 @@ export async function sandboxState(
   }
 }
 
+export async function sandboxSnapshot(args: string[], flags: Record<string, string>) {
+  help(flags, 'snapshot');
+  validateFlags(flags, 'snapshot', ['idempotency-key']);
+  const id = instanceId(args, 'usage: xapi-to sandbox snapshot <id>');
+  const opts = sandboxOptions(flags);
+  const clientIdempotencyKey = flagValue(flags, 'idempotency-key') || `cli:snapshot:${randomUUID()}`;
+  try {
+    const operation = await sandbox.sandboxSnapshot(opts, id, {
+      idempotencyKey: clientIdempotencyKey,
+    });
+    sandboxOutput('snapshot', { ...operation, clientIdempotencyKey }, flags);
+  } catch (error: any) {
+    err('sandbox snapshot failed', {
+      message: error.message,
+      instanceId: id,
+      clientIdempotencyKey,
+      recovery: {
+        inspect: recoveryCommand(opts, 'get', id),
+        retry: `repeat with --idempotency-key ${clientIdempotencyKey}`,
+      },
+    });
+  }
+}
+
 export async function sandboxRun(args: string[], flags: Record<string, string>) {
   help(flags, 'run');
   validateFlags(flags, 'run', [
-    ...SELECTION_FLAGS, ...POLL_FLAGS, 'command', 'timeout', 'cwd', 'metadata', 'keep', 'idempotency-key',
+    ...SELECTION_FLAGS, ...POLL_FLAGS, 'command', 'timeout', 'cwd', 'env', 'metadata', 'keep', 'idempotency-key',
     'max-lifetime', 'max-total-usd', 'verbose',
   ]);
   const command = commandFrom(args, flags, 'usage: xapi-to sandbox run --command <shell>');
   const opts = sandboxOptions(flags);
-  const maxHourly = flagValue(flags, 'max-hourly-usd') || '0.20';
+  const env = envFrom(flags);
+  const explicitMaxHourly = flagValue(flags, 'max-hourly-usd');
+  const previewRequirements = requirementsFromFlags(flags, ['exec']);
+  const effectiveMaxHourly = explicitMaxHourly ?? (requestsGpu(flags, previewRequirements) ? undefined : '0.20');
   // Validate before any billable request.
-  positiveNumber(maxHourly, 'max-hourly-usd');
+  if (effectiveMaxHourly !== undefined) positiveNumber(effectiveMaxHourly, 'max-hourly-usd');
+  const selectionFlags = effectiveMaxHourly !== undefined
+    ? { ...flags, 'max-hourly-usd': effectiveMaxHourly }
+    : flags;
   const timeoutSeconds = positiveInteger(flagValue(flags, 'timeout'), 'timeout') || 60;
   const settings = waitSettings(flags);
   const idempotencyKey = flagValue(flags, 'idempotency-key') || `cli:run:${randomUUID()}`;
@@ -1007,7 +1115,7 @@ export async function sandboxRun(args: string[], flags: Record<string, string>) 
   process.once('SIGTERM', interruptSigterm);
   try {
     created = await sandbox.sandboxCreate(opts, {
-      selection: quoteBody({ ...flags, 'max-hourly-usd': maxHourly }, ['exec']),
+      selection: quoteBody(selectionFlags, ['exec']),
       metadata: { ...metadata, client: 'xapi-cli', command: 'sandbox run' },
       policy: { resumeOnAccess: false, ...limits },
       idempotencyKey,
@@ -1023,6 +1131,7 @@ export async function sandboxRun(args: string[], flags: Record<string, string>) 
       command,
       timeoutSeconds,
       ...(flagValue(flags, 'cwd') ? { cwd: flagValue(flags, 'cwd') } : {}),
+      ...(env ? { env } : {}),
     }, waitAbort.signal);
     throwIfInterrupted();
   } catch (error) {
@@ -1061,11 +1170,17 @@ export async function sandboxRun(args: string[], flags: Record<string, string>) 
     catch (error: any) { finalReadError = error.message; }
   }
   // The machine that really ran the command; a failover may have moved it.
-  const offering = (finalDetail ?? ready)?.offering as any;
+  const offering = (finalDetail ?? (cleanup as any)?.sandbox ?? ready ?? created)?.offering as any;
+  const resolvedProvider = providerName(finalDetail)
+    || providerName((cleanup as any)?.sandbox)
+    || providerName(ready)
+    || providerName(created)
+    || (opts.provider && opts.provider !== 'auto' ? opts.provider : undefined)
+    || 'auto';
   const summary = {
     instanceId: id,
     clientIdempotencyKey: idempotencyKey,
-    provider: opts.provider || 'auto',
+    provider: resolvedProvider,
     // The full offering (resources, rate card) only on request; the name is enough to read a run.
     offering: verbose ? offering : offering?.name,
     ...(verbose

@@ -134,6 +134,26 @@ describe('sandbox client', () => {
     expect(JSON.parse(String(init.body))).toEqual({ input: {}, idempotencyKey: 'ext-1' });
   });
 
+  it('posts snapshot requests to /v1/sandboxes/{id}/snapshot with idempotencyKey', async () => {
+    fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      id: 'op-snap-1', status: 'SUCCEEDED', result: { snapshotId: 'snap-123' },
+    }), {
+      status: 201,
+      headers: { 'content-type': 'application/json' },
+    })) as any;
+    const op = await client.sandboxSnapshot(
+      { sandboxHost: 'sandbox.test.xapi.to', apiKey: 'sk-test' },
+      'box/unsafe',
+      { idempotencyKey: 'snap-key-1' },
+    );
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://sandbox.test.xapi.to/v1/sandboxes/box%2Funsafe/snapshot');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ idempotencyKey: 'snap-key-1' });
+    expect((init.headers as Record<string, string>)['XAPI-Key']).toBe('sk-test');
+    expect(op.result.snapshotId).toBe('snap-123');
+  });
+
   it('polls until the requested observed state', async () => {
     let calls = 0;
     fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async () => {
