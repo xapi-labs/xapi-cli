@@ -47,7 +47,6 @@ import * as skillCmds from './commands/skill.ts';
 import * as workersCmds from './commands/workers.ts';
 const { OAUTH_HELP } = oauthCmds;
 import { parseArgs } from './args.ts';
-import { withHttpSession } from './client.ts';
 import { err } from './format.ts';
 
 // ── Help ──────────────────────────────────────────────────────────────────────
@@ -100,8 +99,8 @@ COMMANDS
 
   sandbox <command>                  Managed cloud sandbox lifecycle
     run --command <shell>            Quote, create, execute, and auto-terminate
-    offerings|quote|list|history|get|create|wait|exec
-    file|port|extension|audit|suspend|resume|terminate
+    offerings|quote|list|history|get|create|wait|exec|ps|logs|kill
+    file|port|extension|audit|suspend|resume|snapshot|terminate
     Run "xapi-to sandbox --help" for selection and safety flags
 
   provider <command>                 Manage provider services, releases, metrics, events, and linked skills
@@ -297,11 +296,13 @@ async function main() {
         case 'create': return sandboxCmds.sandboxCreate(subRest, flags);
         case 'wait': return sandboxCmds.sandboxWait(subRest, flags);
         case 'exec': return sandboxCmds.sandboxExec(subRest, flags);
+        case 'ps': return sandboxCmds.sandboxPs(subRest, flags);
+        case 'logs': return sandboxCmds.sandboxLogs(subRest, flags);
+        case 'kill': return sandboxCmds.sandboxKill(subRest, flags);
         case 'file': return sandboxCmds.sandboxFile(subRest, flags);
         case 'port': return sandboxCmds.sandboxPort(subRest, flags);
         case 'extension': return sandboxCmds.sandboxExtension(subRest, flags);
         case 'audit': return sandboxCmds.sandboxAudit(subRest, flags);
-        case 'snapshot': return sandboxCmds.sandboxSnapshot(subRest, flags);
         case 'suspend': return sandboxCmds.sandboxState('suspend', subRest, flags);
         case 'resume': return sandboxCmds.sandboxState('resume', subRest, flags);
         case 'terminate': return sandboxCmds.sandboxState('terminate', subRest, flags);
@@ -370,7 +371,7 @@ async function main() {
   }
 }
 
-withHttpSession(() => main()).catch(e => {
+main().catch(e => {
   console.error(JSON.stringify({ error: 'fatal', message: e.message }));
   process.exit(1);
 });

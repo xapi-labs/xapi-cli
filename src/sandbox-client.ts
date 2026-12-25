@@ -1,7 +1,3 @@
-import { decodeCommandFrames, type SandboxCommandEvent } from './sandbox-command-stream-codec.ts';
-import { requestDeadline } from './request-deadline.ts';
-import { Agent, type Dispatcher } from 'undici/index.js';
-import { HttpError } from './client.ts';
 /**
  * xAPI Sandbox Gateway client.
  *
@@ -12,7 +8,6 @@ import { HttpError } from './client.ts';
 
 import { assertAllowedHost, isLoopbackHost, scheme } from './config.ts';
 import { request } from './client.ts';
-import { sandboxExtensionTimeoutMs } from './sandbox-extension-budget.ts';
 
 const READ_RETRIES = 2;
 const READ_TIMEOUT_MS = 30_000;
@@ -50,10 +45,7 @@ export interface SandboxCommandResult {
   exitCode?: number;
   stdout?: string;
   stderr?: string;
-  background?: {
-    sessionId: string;
-    commandId: string;
-  };
+  background?: { commandId: string };
   [key: string]: unknown;
 }
 
@@ -88,20 +80,23 @@ export function sandboxBaseUrl(host: string, provider?: string): string {
     if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(pin)) {
       throw new Error(`invalid sandbox provider: ${pin}`);
     }
-    if (!isLoopbackHost(url.toString())) {
-      const labels = url.hostname.split('.');
-      const sandboxIndex = labels.indexOf('sandbox');
-      const isProduction =
-        sandboxIndex >= 0 &&
-        labels.slice(sandboxIndex).join('.') === 'sandbox.xapi.to';
-      const gatewayLabel = isProduction
-        ? PRODUCTION_PROVIDER_HOSTS[pin] || pin
-        : pin;
-      if (sandboxIndex === 0) labels.unshift(gatewayLabel);
-      else if (sandboxIndex === 1) labels[0] = gatewayLabel;
-      else throw new Error('provider pinning requires a sandbox.<xapi-domain> host');
-      url.hostname = labels.join('.');
+    if (isLoopbackHost(url.toString())) {
+      throw new Error(
+        'provider pinning is unavailable for a localhost sandbox gateway; use --offering-id <id> (from "xapi-to sandbox offerings") instead',
+      );
     }
+    const labels = url.hostname.split('.');
+    const sandboxIndex = labels.indexOf('sandbox');
+    const isProduction =
+      sandboxIndex >= 0 &&
+      labels.slice(sandboxIndex).join('.') === 'sandbox.xapi.to';
+    const gatewayLabel = isProduction
+      ? PRODUCTION_PROVIDER_HOSTS[pin] || pin
+      : pin;
+    if (sandboxIndex === 0) labels.unshift(gatewayLabel);
+    else if (sandboxIndex === 1) labels[0] = gatewayLabel;
+    else throw new Error('provider pinning requires a sandbox.<xapi-domain> host');
+    url.hostname = labels.join('.');
   }
 
   // Sandbox credentials follow the stricter public contract: only *.xapi.to
@@ -112,8 +107,7 @@ export function sandboxBaseUrl(host: string, provider?: string): string {
   if (!isLoopbackHost(url.toString()) && hostname !== 'xapi.to' && !hostname.endsWith('.xapi.to')) {
     throw new Error('sandbox API keys may only be sent to *.xapi.to or localhost');
   }
-  const base = url.toString().replace(/\/$/, '');
-  return pin && isLoopbackHost(base) ? `${base}/providers/${pin}` : base;
+  return url.toString().replace(/\/$/, '');
 }
 
 function headers(apiKey: string, body: boolean): Record<string, string> {
@@ -130,10 +124,8 @@ async function sandboxRequest<T>(
   init: { method?: string; body?: unknown; timeoutMs?: number; readOnly?: boolean; signal?: AbortSignal } = {},
 ): Promise<T> {
   const method = init.method || 'GET';
-  const readOnly = init.readOnly ?? method === 'GET';
   const hasBody = init.body !== undefined;
-  try {
-    return await request<T>(
+  return request<T>(
     `${sandboxBaseUrl(opts.sandboxHost, opts.provider)}${path}`,
     {
       method,
@@ -141,34 +133,16 @@ async function sandboxRequest<T>(
       ...(hasBody ? { body: JSON.stringify(init.body) } : {}),
       ...(init.signal ? { signal: init.signal } : {}),
     },
-    init.timeoutMs || (readOnly ? READ_TIMEOUT_MS : MUTATION_TIMEOUT_MS),
-    readOnly ? READ_RETRIES : 0,
-    'total',
+    init.timeoutMs || (init.readOnly || method === 'GET' ? READ_TIMEOUT_MS : MUTATION_TIMEOUT_MS),
+    init.readOnly || method === 'GET' ? READ_RETRIES : 0,
   );
-  } catch (error) {
-    if (error instanceof HttpError && error.responseBody !== undefined) {
-      throw new HttpError(error.status, sandboxErrorDetail(JSON.stringify(error.responseBody)), error.retryAfterMs);
-    }
-    throw error;
-  }
-}
-
-/** Keep financial trace fields outside the native message preview. */
-export function sandboxErrorDetail(text: string): string {
-  try {
-    const body = JSON.parse(text);
-    if (typeof body?.code !== 'string' || !/^SANDBOX_[A-Z0-9_]{1,100}$/.test(body.code)) return text.slice(0,300);
-    const fields: Record<string, unknown> = {code:body.code};
-    for (const key of ['operationId','executionStatus','billingStatus']) {
-      if (typeof body[key] === 'string' && body[key].length <= 200) fields[key] = body[key];
-    }
-    if (typeof body.message === 'string') fields.message = body.message.slice(0,2000);
-    return JSON.stringify(fields);
-  } catch { return text.slice(0,300); }
 }
 
 export const sandboxOfferings = (opts: SandboxClientOptions) =>
   sandboxRequest<unknown[]>(opts, '/v1/offerings');
+
+export const sandboxOffering = (opts: SandboxClientOptions, id: string) =>
+  sandboxRequest<any>(opts, `/v1/offerings/${encodeURIComponent(id)}`);
 
 export const sandboxQuote = (
   opts: SandboxClientOptions,
@@ -219,22 +193,38 @@ export const sandboxExec = (
   `/v1/sandboxes/${encodeURIComponent(id)}/commands`,
   {
     method: 'POST', body, signal,
-    timeoutMs: sandboxCommandTransportMs(body.timeoutSeconds ?? 60, body.background),
+    timeoutMs: Math.max(MUTATION_TIMEOUT_MS, (body.timeoutSeconds || 60) * 1_000 + 30_000),
   },
 );
 
-export function sandboxCommandTransportMs(seconds: number, background = false) {
-  const milliseconds = (background ? 0 : seconds * 1000) + 300_000;
-  if (!Number.isSafeInteger(seconds) || seconds < 1 || !Number.isSafeInteger(milliseconds))
-    throw new Error('Command duration exceeds representable milliseconds');
-  return milliseconds;
+export interface SandboxBackgroundCommand {
+  commandId: string;
+  status: 'RUNNING' | 'EXITED' | 'KILLED' | 'LOST';
+  exitCode: number | null;
+  startedAt: string | null;
+  command?: string;
+  stdout?: string;
+  stderr?: string;
+  truncated?: boolean;
 }
+
+const commandPath = (id: string, commandId?: string) =>
+  `/v1/sandboxes/${encodeURIComponent(id)}/commands${commandId ? `/${encodeURIComponent(commandId)}` : ''}`;
+
+export const sandboxCommands = (opts: SandboxClientOptions, id: string) =>
+  sandboxRequest<{ commands: SandboxBackgroundCommand[] }>(opts, commandPath(id));
+
+export const sandboxCommand = (opts: SandboxClientOptions, id: string, commandId: string) =>
+  sandboxRequest<SandboxBackgroundCommand>(opts, commandPath(id, commandId));
+
+export const sandboxCommandKill = (opts: SandboxClientOptions, id: string, commandId: string) =>
+  sandboxRequest<SandboxBackgroundCommand>(opts, `${commandPath(id, commandId)}/kill`, { method: 'POST', body: {} });
 
 export const sandboxFileWrite = (
   opts: SandboxClientOptions,
   id: string,
   body: { path: string; content: string; encoding: 'utf8' | 'base64' },
-) => sandboxRequest<any>(opts, `/v1/sandboxes/${encodeURIComponent(id)}/files`, { method: 'POST', body, timeoutMs: 180_000 });
+) => sandboxRequest<any>(opts, `/v1/sandboxes/${encodeURIComponent(id)}/files`, { method: 'POST', body });
 
 export const sandboxFileRead = (
   opts: SandboxClientOptions,
@@ -244,60 +234,7 @@ export const sandboxFileRead = (
 ) => sandboxRequest<any>(
   opts,
   `/v1/sandboxes/${encodeURIComponent(id)}/files?path=${encodeURIComponent(path)}&encoding=${encoding}`,
-  { timeoutMs: 180_000 },
 );
-
-export async function sandboxFileUpload(opts: SandboxClientOptions, id: string, path: string,
-  source: AsyncIterable<Uint8Array>, signal?: AbortSignal) {
-  signal?.throwIfAborted();
-  const url = `${sandboxBaseUrl(opts.sandboxHost, opts.provider)}/v1/sandboxes/${encodeURIComponent(id)}/files/upload?path=${encodeURIComponent(path)}`;
-  assertAllowedHost(url);
-  const transport = new SandboxCommandAgent();
-  try {
-    const response = await fetch(url, { method: 'POST', headers: { ...headers(opts.apiKey, false),
-      'Content-Type': 'application/octet-stream' }, body: source as any, duplex: 'half',
-      signal, redirect: 'manual', dispatcher: transport } as RequestInit);
-    const reader = response.body?.getReader();
-    const parts: Uint8Array[] = []; let size = 0;
-    try {
-      if (reader) while (size < 8192) {
-        const next = await reader.read(); if (next.done) break;
-        const part = next.value.subarray(0, 8192 - size); parts.push(part); size += part.length;
-      }
-    } finally { await reader?.cancel().catch(() => undefined); reader?.releaseLock(); }
-    const bytes = new Uint8Array(size); let offset = 0;
-    for (const part of parts) { bytes.set(part, offset); offset += part.length; }
-    const text = new TextDecoder().decode(bytes); let result: any;
-    try { result = JSON.parse(text); } catch { throw new HttpError(response.status, 'Sandbox upload returned an invalid acknowledgement; upload was not replayed'); }
-    if (!response.ok) throw new HttpError(response.status, result?.message || `Sandbox upload returned HTTP ${response.status}`);
-    return result;
-  } finally { await transport.destroy(); }
-}
-
-export async function sandboxFileDownload(opts: SandboxClientOptions, id: string, path: string, signal?: AbortSignal) {
-  const url = `${sandboxBaseUrl(opts.sandboxHost, opts.provider)}/v1/sandboxes/${encodeURIComponent(id)}/files/download?path=${encodeURIComponent(path)}`;
-  assertAllowedHost(url);
-  const response = await fetch(url, { headers: headers(opts.apiKey, false), signal, redirect: 'manual' });
-  if (!response.ok) {
-    const reader = response.body?.getReader();
-    const chunks: Uint8Array[] = []; let bytes = 0;
-    try {
-      if (reader) for (;;) {
-        const chunk = await reader.read(); if (chunk.done) break;
-        bytes += chunk.value.length; if (bytes > 8192) break;
-        chunks.push(chunk.value);
-      }
-    } catch {} finally { await reader?.cancel().catch(() => undefined); reader?.releaseLock(); }
-    const data = new Uint8Array(chunks.reduce((length, chunk) => length + chunk.length, 0));
-    let offset = 0; for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.length; }
-    const text = new TextDecoder().decode(data);
-    let body: any = text; try { body = JSON.parse(text); } catch {}
-    const detail = typeof body?.message === 'string' ? body.message : text;
-    throw new Error(`Sandbox download returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`);
-  }
-  if (!response.body) throw new Error('Sandbox download returned no body');
-  return response.body;
-}
 
 export const sandboxFileList = (
   opts: SandboxClientOptions,
@@ -307,12 +244,13 @@ export const sandboxFileList = (
 ) => sandboxRequest<any>(
   opts,
   `/v1/sandboxes/${encodeURIComponent(id)}/files/list?path=${encodeURIComponent(path)}&depth=${depth}`,
-  { timeoutMs: 180_000 },
 );
 
 export const sandboxPort = (opts: SandboxClientOptions, id: string, port: number) =>
-  // This legacy GET can allocate a tunnel/preview. It is not a read-only query.
-  sandboxRequest<any>(opts, `/v1/sandboxes/${encodeURIComponent(id)}/ports/${port}`, { timeoutMs: 300_000, readOnly: false });
+  sandboxRequest<any>(opts, `/v1/sandboxes/${encodeURIComponent(id)}/ports/${port}`);
+
+export const sandboxExtensions = (opts: SandboxClientOptions, id: string) =>
+  sandboxRequest<any>(opts, `/v1/sandboxes/${encodeURIComponent(id)}/extensions`);
 
 export const sandboxExtension = (
   opts: SandboxClientOptions,
@@ -322,13 +260,13 @@ export const sandboxExtension = (
 ) => sandboxRequest<any>(
   opts,
   `/v1/sandboxes/${encodeURIComponent(id)}/extensions/${encodeURIComponent(extensionId)}`,
-  { method: 'POST', body, timeoutMs: sandboxExtensionTimeoutMs(extensionId, body.input) },
+  { method: 'POST', body },
 );
 
 export const sandboxStateAction = (
   opts: SandboxClientOptions,
   id: string,
-  action: 'suspend' | 'resume' | 'terminate' | 'snapshot',
+  action: 'suspend' | 'resume' | 'terminate',
   body: Record<string, unknown> = {},
 ) => sandboxRequest<any>(
   opts,
@@ -342,10 +280,9 @@ export const sandboxAudit = (
   kind: string,
   page = 1,
   pageSize = 100,
-  billingStatus?: string,
 ) => sandboxRequest<any>(
   opts,
-  `/v1/sandboxes/${encodeURIComponent(id)}/audit?kind=${encodeURIComponent(kind)}&page=${page}&pageSize=${pageSize}${billingStatus ? `&billingStatus=${encodeURIComponent(billingStatus)}` : ''}`,
+  `/v1/sandboxes/${encodeURIComponent(id)}/audit?kind=${encodeURIComponent(kind)}&page=${page}&pageSize=${pageSize}`,
 );
 
 export async function sandboxWait(
@@ -363,6 +300,16 @@ export async function sandboxWait(
   if (signal?.aborted) deadlineController.abort();
   else signal?.addEventListener('abort', abortFromCaller, { once: true });
   let last: SandboxDetail | undefined;
+  let lastReportedError: string | undefined;
+  const latestOpError = (detail?: SandboxDetail, statuses = ['PENDING', 'RUNNING']): string | undefined => {
+    const ops = Array.isArray((detail as any)?.operations) ? (detail as any).operations : [];
+    for (const op of ops) {
+      if (op && statuses.includes(String(op.status)) && typeof op.error === 'string' && op.error.trim()) {
+        return `${op.type || 'OP'} ${op.status}: ${op.error.trim()}`;
+      }
+    }
+    return undefined;
+  };
   try {
     while (Date.now() < deadline) {
       if (signal?.aborted) throw new Error(`sandbox wait interrupted while waiting for ${wanted.join(' or ')}`);
@@ -377,10 +324,21 @@ export async function sandboxWait(
       }
       if (Date.now() >= deadline) break;
       const state = String(last.observedState || '');
-      if (wanted.includes(state)) return last;
+      const phase = String((last as any).lifecyclePhase || '');
+      if (wanted.includes(state) || (phase && wanted.includes(phase))) return last;
       if (['FAILED', 'TERMINATED'].includes(state) && !wanted.includes(state)) {
-        throw new Error(`sandbox ${id} entered ${state} while waiting for ${wanted.join(' or ')}` +
-          (last.terminationReason ? ` (termination reason: ${last.terminationReason})` : ''));
+        const failedDetail = latestOpError(last, ['FAILED', 'TIMED_OUT', 'CANCELLED']);
+        const reason = last.terminationReason
+          ? ` (termination reason: ${last.terminationReason})`
+          : failedDetail
+            ? ` (${failedDetail})`
+            : '';
+        throw new Error(`sandbox ${id} entered ${state} while waiting for ${wanted.join(' or ')}${reason}`);
+      }
+      const pendingError = latestOpError(last);
+      if (pendingError && pendingError !== lastReportedError) {
+        lastReportedError = pendingError;
+        process.stderr.write(`[sandbox wait] ${id} state=${state} (${pendingError})\n`);
       }
       await new Promise<void>((resolve) => {
         const done = () => {
@@ -396,59 +354,10 @@ export async function sandboxWait(
     clearTimeout(deadlineTimer);
     signal?.removeEventListener('abort', abortFromCaller);
   }
+  const finalError = latestOpError(last) || lastReportedError;
   throw new Error(
     `sandbox ${id} did not enter ${wanted.join(' or ')} within ${timeoutMs}ms` +
-    ` (last state: ${last?.observedState || 'unknown'})`,
+    ` (last state: ${last?.observedState || 'unknown'}` +
+    (finalError ? `; last error: ${finalError}` : '') + ')',
   );
 }
-
-class SandboxCommandAgent extends Agent {
-  constructor() { super({ headersTimeout: 0, bodyTimeout: 0 }); }
-  override dispatch(options: Agent.DispatchOptions, handler: Dispatcher.DispatchHandlers) {
-    return super.dispatch({ ...options, headersTimeout: 0, bodyTimeout: 0 }, handler);
-  }
-}
-
-export async function* sandboxExecStream(opts: SandboxClientOptions, id: string, input: {
-    command: string; cwd?: string; env?: Record<string, string>; timeoutSeconds?: number;
-  }, signal?: AbortSignal): AsyncGenerator<SandboxCommandEvent> {
-    signal?.throwIfAborted();
-    const cancel = new AbortController();
-    const deadline = requestDeadline(() => cancel.abort(new DOMException('Command transport deadline exceeded', 'TimeoutError')), sandboxCommandTransportMs(input.timeoutSeconds ?? 60));
-    const cancelled = () => cancel.abort(signal?.reason);
-    signal?.addEventListener('abort', cancelled, { once: true });
-    const transport = new SandboxCommandAgent();
-    const joined = cancel.signal;
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-    try {
-      const response = await fetch(`${sandboxBaseUrl(opts.sandboxHost, opts.provider)}/v1/sandboxes/${encodeURIComponent(id)}/commands/stream`, {
-        method: 'POST', headers: { authorization: `Bearer ${opts.apiKey}`, accept: 'application/x-ndjson',
-          'content-type': 'application/json' }, body: JSON.stringify(input), signal: joined, redirect: 'manual',
-        dispatcher: transport,
-      } as RequestInit);
-      reader = response.body?.getReader();
-      if (!response.ok) {
-        const parts: Uint8Array[] = []; let size = 0;
-        if (reader) while (size < 8192) {
-          const next = await reader.read(); if (next.done) break;
-          const part = next.value.subarray(0, 8192 - size); parts.push(part); size += part.length;
-        }
-        const bytes = new Uint8Array(size); let offset = 0;
-        for (const part of parts) { bytes.set(part, offset); offset += part.length; }
-        const text = new TextDecoder().decode(bytes); let body: any = text;
-        try { body = JSON.parse(text); } catch {}
-        throw new HttpError(response.status, body?.message || `Sandbox command returned HTTP ${response.status}`);
-      }
-      if (!reader) throw new Error('Sandbox command stream returned no body');
-      if (response.headers.get('X-Xapi-Command-Stream') !== 'v1') throw new Error('Unsupported Sandbox command stream version');
-      const source = reader;
-      const chunks = (async function* () { for (;;) { const next = await source.read(); if (next.done) break; yield next.value; } })();
-      for await (const event of decodeCommandFrames(chunks)) {
-        if (event.type === 'error') throw new HttpError(event.status, event.message);
-        yield event;
-      }
-    } finally {
-      cancel.abort(); deadline.dispose(); await reader?.cancel().catch(() => undefined); reader?.releaseLock();
-      signal?.removeEventListener('abort', cancelled); await transport.destroy();
-    }
-  }

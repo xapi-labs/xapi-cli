@@ -1,7 +1,6 @@
 /** Sandbox lifecycle and one-shot execution commands. */
 
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { readFile, open, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { HttpError } from '../client.ts';
@@ -9,7 +8,6 @@ import { getConfig, requireApiKey, selectedProfileName, XAPI_SANDBOX_HOST } from
 import { err, getFormat, output } from '../format.ts';
 import * as sandbox from '../sandbox-client.ts';
 import type { SandboxClientOptions, SandboxDetail, SandboxRequirements } from '../sandbox-client.ts';
-import { consumeCfLogs, consumeCfTerminal, consumeCfFileEvents } from '../sandbox-cf-streams.ts';
 
 export const SANDBOX_HELP = `xapi-to sandbox - Managed, auditable cloud sandboxes
 
@@ -21,40 +19,46 @@ QUICK START
   sandbox run -- <command...>       Positional shorthand after a bare --
 
 LIFECYCLE
-  offerings                         List available provider offerings
+  offerings [offering-id]           List offerings, or show one with its extensions
   quote                             Quote requirements without creating
   list                              List sandbox instances
   history                           Search paginated instance history
   get <id>                          Get instance state, usage, and cost
   create                            Create from a quote, offering, or requirements
   wait <id>                         Wait for a state (default: RUNNING)
-  exec <id> --command <shell>       Execute a shell command
-    --stream                        Full raw stdout/stderr, with backpressure
+  exec <id> --command <shell>       Execute a shell command (--background to detach)
+  ps <id>                           List background commands
+  logs <id> <command-id> [--wait]   Status, exit code, and recent output
+  kill <id> <command-id>            Stop a background command and its children
   suspend|resume|terminate <id>     Change state and wait for completion
-  snapshot <id>                     Invoke the native snapshot action
 
 FILES, PORTS, AUDIT
-  file download <id> <remote> --output <local>
-  file upload <id> <remote> --file <local>
   file write <id> <remote> --file <local>
   file write <id> <remote> --content <text>
-  file read <id> <remote> [--output <local>]
+  file read <id> <remote> [--output <local> [--force]]
   file list <id> [--path <remote>] [--depth N]
   port <id> <port>                  Get a public URL for a listening port
-  extension <id> <extension-id>     Invoke an offering-declared extension
+  extension <id> [extension-id]     List native extensions, or invoke one
   audit <id> [--kind operations|events|usageSegments|billingPeriods]
 
 SELECTION FLAGS
-  --provider auto|daytona|cf-edge|e2b|runpod|runloop|modal|vc-sandbox|fly|blaxel|cubesandbox
-                                      Pin a published host prefix (default: auto)
-  --capabilities exec,files,ports   Required capabilities
-    extension:<ID>                  Require a declared provider extension
-  --cpu N  --memory N  --volume N  Minimum CPU, memory GiB, volume GiB
+  --provider auto|daytona|cf-edge|e2b|runpod|modal|vc-sandbox|fly|blaxel|cubesandbox
+                                      Pin a provider gateway (default: auto)
+  --capabilities exec,files,ports   Required capabilities, including
+                                      ports.public              browser URL without auth headers
+                                      tool:node, tool:python3   preinstalled programs
+                                      network.unrestricted      any outbound protocol
+                                      gpu, snapshot, suspension
+                                      suspension.PRESERVES_PROCESSES
+  --cpu N  --memory N  --volume N  Minimum resources
   --gpu-count N  --gpu-model NAME   GPU requirements
   --regions a,b                     Allowed regions
   --min-runtime 24h                 Minimum documented continuous runtime
   --requirements <json>             Complete requirements object
   --max-hourly-usd N                Price ceiling (sandbox run default: 0.20)
+
+  Without --provider, --offering-id or --quote-id, xAPI picks the cheapest
+  match and moves to the next one if that provider cannot start a machine.
 
 COMMON FLAGS
   --host <sandbox.xapi.to>          Override gateway; must be *.xapi.to/localhost
@@ -71,66 +75,41 @@ SAFETY
   sandbox run terminates in finally, including command failure, and asks the
   server to terminate it after --max-lifetime even if the CLI dies. Use --keep
   only when you intentionally want billing to continue after the CLI exits.
-  Provider names above are deployment aliases; a local published host prefix
-  can differ from the upstream vendor name. Inspect offerings without a pin first.
 
 EXAMPLES
   xapi-to sandbox offerings --format table
   xapi-to sandbox quote --capabilities exec,files --max-hourly-usd 0.20
-  xapi-to sandbox quote --capabilities exec,files,extension:cloudflare.files.watch --memory 4 --max-hourly-usd 0.15
   xapi-to sandbox run --command 'python3 -c "print(6*7)"'
   xapi-to sandbox run --provider cf-edge --capabilities exec,files,ports --command 'pwd'
   xapi-to sandbox exec <id> -- npm test
+  xapi-to sandbox exec <id> --background --command 'python3 -m http.server 8080'
   xapi-to sandbox extension <id> runpod.connection_info --input '{}'
   xapi-to sandbox terminate <id>
 `;
 
 type SandboxCommand =
   | 'offerings' | 'quote' | 'list' | 'history' | 'get' | 'create' | 'wait'
-  | 'exec' | 'file' | 'port' | 'extension' | 'audit' | 'suspend' | 'resume'
-  | 'terminate' | 'snapshot' | 'run';
+  | 'exec' | 'ps' | 'logs' | 'kill' | 'file' | 'port' | 'extension' | 'audit' | 'suspend' | 'resume'
+  | 'terminate' | 'run';
 
 const SANDBOX_COMMAND_HELP: Record<SandboxCommand, string> = {
   offerings: `USAGE
-  xapi-to sandbox offerings [--provider NAME] [--format json|pretty|table]
+  xapi-to sandbox offerings [offering-id] [--provider NAME] [--format json|pretty|table]
 
 Lists current resources, capabilities, lifecycle support, and hourly prices.
-Use JSON for extensionIds, extension inputSchema and the full rate card.
-Provider display names do not reveal a deployment's published host prefix;
---provider pins that prefix, which need not be the upstream vendor name.
 This command does not create or bill an instance.`,
   quote: `USAGE
   xapi-to sandbox quote [selection flags] [--max-hourly-usd N]
 
 SELECTION
   --capabilities exec,files,ports   Required capabilities
-    extension:<ID>                  Require an extension from extensionIds
-  --cpu N  --memory N  --volume N  Minimum CPU, memory GiB, volume GiB
+  --cpu N  --memory N  --volume N  Minimum resources
   --gpu-count N  --gpu-model NAME   GPU requirements
   --regions a,b                     Allowed regions
   --min-runtime 24h                 Minimum documented continuous runtime
   --requirements <json>             Complete requirements object
   --max-hourly-usd N                Hard hourly price ceiling
 
-REQUIREMENTS JSON (all fields optional)
-  environmentId: string
-  cpu: {min: number >= 0}
-  memoryGiB: {min: number >= 0}
-  volumeGiB: {min: number >= 0}
-  gpu: {count: positive safe integer, model?: string}
-  regions: unique string[]
-  capabilities: unique string[]
-  minContinuousRuntimeSeconds: positive safe integer
-  Example: --requirements '{"cpu":{"min":2},"memoryGiB":{"min":4},"capabilities":["exec","files"]}'
-  offeringId, resources and resource max fields are not requirements fields.
-
-EXTENSION SELECTION
-  xapi-to sandbox quote --capabilities exec,files,extension:cloudflare.files.watch --memory 4 --max-hourly-usd 0.15
-  Common terminal/snapshot=false does not disable declared provider extensions.
-
-Quotes choose the cheapest compatible offering under the ceiling; check the
-returned offering.id, then create with --quote-id. For an exact catalog entry,
-inspect offerings and use create --offering-id; quote has no --offering-id flag.
 Returns a short-lived quote without creating or billing an instance.`,
   list: `USAGE
   xapi-to sandbox list [--provider NAME] [--format json|pretty|table]
@@ -163,9 +142,6 @@ CONTROL
   --wait                             Wait until RUNNING
   --wait-timeout 5m  --interval 2s   Polling controls
 
-Quote selection uses requirements; --offering-id chooses an exact catalog entry
-and cannot be combined with requirements or --max-hourly-usd. Review its rate card
-in offerings first, or quote requirements under a ceiling and use --quote-id.
 On a wait failure, the error includes the instance ID and recovery instructions.`,
   wait: `USAGE
   xapi-to sandbox wait <id> [--state RUNNING[,STATE]]
@@ -173,60 +149,52 @@ On a wait failure, the error includes the instance ID and recovery instructions.
 
 State names are case-insensitive and validated before polling.`,
   exec: `USAGE
-  xapi-to sandbox exec <id> --command <shell> [--cwd PATH] [--env <json>] [--timeout SECONDS]
-    [--background|--stream]
+  xapi-to sandbox exec <id> --command <shell> [--cwd PATH] [--timeout SECONDS]
+    [--env '{"NAME":"value"}'] [--background]
   xapi-to sandbox exec <id> -- <command...>
 
 Executes a command and maps a remote non-zero exit code to the local process.
-Each invocation launches once; command POSTs are not automatically retried.
-Ordinary exec has no caller --idempotency-key. After a timeout or lost response,
-inspect the original command's logs/state/artifacts before choosing a new execution.
-Foreground --timeout defaults to 60 seconds; background has no injected default.
---background requires offering.capabilities.backgroundExec=true and returns a
-provider-managed session immediately; this is launch acknowledgement, not readiness.
-Use it for long-running Web servers and verify the listening service separately.
-Stream disconnection has provider-specific process effects: Daytona deletes its
-private foreground session, which can stop that command and its shell children.
---background retains its provider session; disconnecting an output reader does
-not request termination of a user background process.`,
+--background works on every provider. It returns background.commandId at once
+and keeps the command running, for Web servers and long jobs. Follow it with
+sandbox ps, logs and kill. --timeout then limits how long it may run.`,
+  ps: `USAGE
+  xapi-to sandbox ps <id>
+
+Lists background commands, newest first: commandId, status, exit code, start
+time and command. Status is RUNNING, EXITED, KILLED, or LOST when the machine
+restarted and the process is gone.`,
+  logs: `USAGE
+  xapi-to sandbox logs <id> <command-id> [--wait] [--wait-timeout 5m] [--interval 2s]
+
+Shows the status, exit code and last 64 KiB of stdout and stderr.
+--wait polls until the command ends and exits with its exit code, or with 124
+if it is still running after --wait-timeout.`,
+  kill: `USAGE
+  xapi-to sandbox kill <id> <command-id>
+
+Stops a background command and its child processes, then returns its final
+status and output. Commands that already ended are left unchanged.`,
   file: `USAGE
-  xapi-to sandbox file upload <id> <remote> --file <local>
-  xapi-to sandbox file download <id> <remote> --output <local>
   xapi-to sandbox file write <id> <remote> (--file <local>|--content <text>)
-  xapi-to sandbox file read <id> <remote> [--output <local>]
+  xapi-to sandbox file read <id> <remote> [--output <local> [--force]]
   xapi-to sandbox file list <id> [--path <remote>] [--depth N]
 
-file download streams native binary files when the provider supports it.
-file upload streams native binary uploads when the provider supports it.
-file write uses JSON/base64 for compatibility. --output never overwrites a file.`,
+Binary local files are transferred as base64. --output refuses to overwrite an
+existing file unless --force is passed.`,
   port: `USAGE
   xapi-to sandbox port <id> <1-65535>
 
-Returns the provider's temporary public URL for a listening instance port.
-Include returned headers in HTTP requests. Daytona uses x-daytona-preview-token;
-a browser opening the URL without that header can receive 401.
-Vercel ports may first require vercel.update with input {"ports":[3000]}.`,
+Returns the provider's temporary public URL for a listening instance port.`,
   extension: `USAGE
+  xapi-to sandbox extension <id>
   xapi-to sandbox extension <id> <extension-id> [--input <json>]
-    [--idempotency-key KEY] [--stream]
+    [--idempotency-key KEY]
 
-Invoke extension IDs declared by the offering. --stream connects CF native PTY
-or a log/file subscription returned by the extension; it does not replay the operation.
-Inspect offering.capabilities.extensions for inputSchema and extensionIds for IDs.
-To select an offering by extension, quote --capabilities extension:<ID>.
-Common terminal/snapshot=false does not disable these provider-specific APIs.
-vercel.snapshot.list uses native input.limit 1-50; follow its cursor even when
-an ownership-filtered page is empty. These are provider limits, not new CLI flags.`,
+Without an extension ID, lists each extension of this Sandbox with its
+description, input schema and price.`,
   audit: `USAGE
   xapi-to sandbox audit <id> [--kind operations|events|usageSegments|billingPeriods]
-    [--billing-status settled|pending|all]
     [--page N] [--page-size 1-100] [--format json|pretty|table]`,
-  snapshot: `USAGE
-  xapi-to sandbox snapshot <id> [--idempotency-key KEY]
-
-Returns the snapshot operation. Native snapshot behavior differs by provider;
-inspect sandbox get and provider snapshot extensions for state and artifacts.
-A snapshot may stop runtime. No automatic resume or repeat is performed.`,
   suspend: `USAGE
   xapi-to sandbox suspend <id> [--no-wait] [--idempotency-key KEY]
     [--wait-timeout 5m] [--interval 2s]
@@ -271,7 +239,7 @@ const POLL_FLAGS = ['wait-timeout', 'interval'] as const;
 
 function help(flags: Record<string, string>, command: SandboxCommand): void {
   if (flags.help) {
-    console.log(`xapi-to sandbox ${command}\n\n${SANDBOX_COMMAND_HELP[command]}\n\nCOMMON\n  --host HOST  --provider NAME  --format json|pretty|table  --help\n  --provider pins a published host prefix; vendor names need a deployed alias.\n  Omit it (or use auto) for compatible selection across the aggregation catalog.`);
+    console.log(`xapi-to sandbox ${command}\n\n${SANDBOX_COMMAND_HELP[command]}\n\nCOMMON\n  --host HOST  --provider NAME  --format json|pretty|table  --help`);
     process.exit(0);
   }
 }
@@ -323,7 +291,9 @@ export function sandboxTableRows(view: SandboxTableView, data: any): Record<stri
       exec: capability(item, 'exec'),
       background: capability(item, 'backgroundExec'),
       files: capability(item, 'files'),
-      ports: capability(item, 'ports'),
+      ports: item.capabilities?.ports === true
+        ? (item.capabilities?.publicPorts === true ? 'public' : item.capabilities?.publicPorts === false ? 'auth' : 'yes')
+        : capability(item, 'ports'),
       suspend: item.lifecycle?.suspension?.supported === true ? 'yes' : 'no',
       hourlyUsd: item.billing?.estimatedHourlyUsdByState?.RUNNING,
       extensions: Array.isArray(item.capabilities?.extensionIds)
@@ -336,7 +306,7 @@ export function sandboxTableRows(view: SandboxTableView, data: any): Record<stri
       quoteId: item.quoteId || item.id,
       offeringId: item.offeringId || item.offering?.id,
       offering: item.offering?.name || item.offeringName,
-      provider: item.provider?.name || item.providerName || item.provider,
+      provider: item.provider?.name || item.offering?.provider?.name || item.providerName || item.provider,
       hourlyUsd: item.estimatedHourlyUsd || item.hourlyUsd
         || item.offering?.billing?.estimatedHourlyUsdByState?.RUNNING,
       expiresAt: item.expiresAt,
@@ -360,7 +330,7 @@ export function sandboxTableRows(view: SandboxTableView, data: any): Record<stri
     desiredState: item.desiredState,
     terminationReason: item.terminationReason,
     offering: item.offering?.name || item.offeringName || item.offeringId,
-    provider: item.provider?.name || item.providerName || item.provider,
+    provider: item.provider?.name || item.offering?.provider?.name || item.providerName || item.provider,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
     totalCost: item.totalCost,
@@ -438,16 +408,6 @@ export function sandboxOptions(flags: Record<string, string>): SandboxClientOpti
   return { sandboxHost: host, apiKey: cfg.apiKey!, ...(provider ? { provider } : {}) };
 }
 
-/** Parse only the minimum lease requirement without rounding through milliseconds. */
-function minimumRuntimeSeconds(raw: string): number {
-  const match=raw.trim().toLowerCase().match(/^(\d+)(ms|s|m|h|d)?$/);
-  if (!match || BigInt(match[1]) <= 0n) err('--min-runtime must be a duration like 500ms, 2s, 5m, 1h, or 1d');
-  const factor={ms:1n,s:1000n,m:60000n,h:3600000n,d:86400000n}[match[2] || 'ms']!;
-  const seconds=(BigInt(match[1])*factor+999n)/1000n;
-  if (seconds > BigInt(Number.MAX_SAFE_INTEGER)) err('--min-runtime exceeds exact integer seconds');
-  return Number(seconds);
-}
-
 // Only emit validated routing values. In particular, never echo a rejected
 // host (it may contain credentials) or the API key from the client options.
 function recoveryCommand(opts: SandboxClientOptions, action: 'get' | 'terminate' | 'history', id?: string) {
@@ -481,7 +441,6 @@ export function requirementsFromFlags(
   const memory = positiveNumber(flagValue(flags, 'memory'), 'memory');
   const volume = positiveNumber(flagValue(flags, 'volume'), 'volume');
   const gpuCount = positiveInteger(flagValue(flags, 'gpu-count'), 'gpu-count');
-  if (gpuCount !== undefined && !Number.isSafeInteger(gpuCount)) err('--gpu-count must be a positive safe integer');
   const gpuModel = flagValue(flags, 'gpu-model');
   const minRuntime = flagValue(flags, 'min-runtime');
   if (gpuModel && gpuCount === undefined && !(Number(requirements.gpu?.count) > 0)) {
@@ -500,7 +459,9 @@ export function requirementsFromFlags(
     };
   }
   if (minRuntime !== undefined) {
-    requirements.minContinuousRuntimeSeconds = minimumRuntimeSeconds(minRuntime);
+    requirements.minContinuousRuntimeSeconds = Math.ceil(
+      durationMs(minRuntime, 0, 'min-runtime') / 1_000,
+    );
   }
   return requirements;
 }
@@ -554,6 +515,15 @@ function commandFrom(args: string[], flags: Record<string, string>, usage: strin
   return command;
 }
 
+function envFrom(flags: Record<string, string>): Record<string, string> | undefined {
+  const raw = flagValue(flags, 'env');
+  if (raw === undefined) return undefined;
+  const env = jsonObject(raw, 'env');
+  const invalid = Object.keys(env).filter((key) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key));
+  if (invalid.length) err(`--env has invalid variable names: ${invalid.join(', ')}`);
+  return Object.fromEntries(Object.entries(env).map(([key, value]) => [key, String(value)]));
+}
+
 function instanceId(args: string[], usage: string): string {
   if (!args[0]) err(usage);
   return args[0];
@@ -603,11 +573,13 @@ async function terminateAndWait(
       intervalMs,
     );
   }
-  const operationId = (operation as any)?.id;
-  const confirmed = Array.isArray(detail.operations)
-    ? detail.operations.find((item: any) => item.id === operationId)
-    : undefined;
-  return { operation: confirmed || operation, sandbox: detail, clientIdempotencyKey };
+  return { operation: latestOperation(detail, operation), sandbox: detail, clientIdempotencyKey };
+}
+
+function latestOperation(detail: SandboxDetail | undefined, initial: any): unknown {
+  if (!initial || typeof initial !== 'object') return initial;
+  const ops = Array.isArray((detail as any)?.operations) ? (detail as any).operations : [];
+  return ops.find((item: any) => item?.id && item.id === initial.id) || initial;
 }
 
 function cleanupSummary(cleanup: any): Record<string, unknown> | undefined {
@@ -631,7 +603,10 @@ export function sandboxResultExitCode(result: unknown): number | undefined {
 export async function sandboxOfferings(args: string[], flags: Record<string, string>) {
   help(flags, 'offerings');
   validateFlags(flags, 'offerings');
-  try { sandboxOutput('offerings', await sandbox.sandboxOfferings(sandboxOptions(flags)), flags); }
+  try {
+    if (args[0]) { output(await sandbox.sandboxOffering(sandboxOptions(flags), args[0]), flags.format as any); return; }
+    sandboxOutput('offerings', await sandbox.sandboxOfferings(sandboxOptions(flags)), flags);
+  }
   catch (error: any) { err('sandbox offerings failed', error.message); }
 }
 
@@ -715,11 +690,9 @@ export async function sandboxCreate(args: string[], flags: Record<string, string
     let selection: Record<string, unknown>;
     if (quoteId) selection = { quoteId };
     else if (offeringId) selection = { offeringId };
-    else if (maxHourly) {
-      const quoted = await sandbox.sandboxQuote(opts, quoteBody(flags, createDefaultCapabilities(flags)));
-      if (!quoted?.quoteId) throw new Error('quote response did not include quoteId');
-      selection = { quoteId: quoted.quoteId };
-    } else selection = { requirements: requirementsFromFlags(flags, createDefaultCapabilities(flags)) };
+    // Send the requirements themselves, not a quote: a quote pins one offering,
+    // so the gateway could not move to another provider when it fails to start.
+    else selection = quoteBody(flags, createDefaultCapabilities(flags));
     const metadata = flagValue(flags, 'metadata')
       ? jsonObject(flagValue(flags, 'metadata')!, 'metadata')
       : { client: 'xapi-cli' };
@@ -775,38 +748,19 @@ export async function sandboxWait(args: string[], flags: Record<string, string>)
 
 export async function sandboxExec(args: string[], flags: Record<string, string>) {
   help(flags, 'exec');
-  validateFlags(flags, 'exec', ['command', 'timeout', 'cwd', 'env', 'background', 'stream']);
+  validateFlags(flags, 'exec', ['command', 'timeout', 'cwd', 'env', 'background']);
   const id = instanceId(args, 'usage: xapi-to sandbox exec <id> --command <shell>');
   const command = commandFrom(args.slice(1), flags, 'usage: xapi-to sandbox exec <id> --command <shell>');
   const background = booleanFlag(flags, 'background');
-  const timeoutSeconds = positiveInteger(flagValue(flags, 'timeout'), 'timeout') ?? (background ? undefined : 60);
-  const envValue = flagValue(flags, 'env');
-  const env = envValue === undefined ? undefined : jsonObject(envValue, 'env');
-  if (env && Object.values(env).some(value => typeof value !== 'string')) err('--env must be a JSON object of string values');
+  // A background command keeps running unless the caller sets a lifetime.
+  const timeoutSeconds = positiveInteger(flagValue(flags, 'timeout'), 'timeout') || (background ? undefined : 60);
+  const env = envFrom(flags);
   try {
-    if (booleanFlag(flags, 'stream')) {
-      if (background) err('--stream follows a foreground command; use --background without --stream to launch a process');
-      const cancel = new AbortController();
-      const interrupt = () => cancel.abort(new Error('Command output disconnected by caller'));
-      process.once('SIGINT', interrupt); process.once('SIGTERM', interrupt);
-      try {
-        for await (const event of sandbox.sandboxExecStream(sandboxOptions(flags), id,
-          { command, timeoutSeconds, ...(env ? { env: env as Record<string, string> } : {}), ...(flagValue(flags, 'cwd') ? { cwd: flagValue(flags, 'cwd') } : {}) }, cancel.signal)) {
-          if (event.type === 'stdout' || event.type === 'stderr') {
-            const target = event.type === 'stdout' ? process.stdout : process.stderr;
-            if (!target.write(Buffer.from(event.data, 'base64'))) await once(target, 'drain', { signal: cancel.signal });
-          } else if (event.type === 'exit') {
-            const exitCode = sandboxResultExitCode(event); if (exitCode !== undefined) process.exitCode = exitCode;
-          }
-        }
-      } finally { cancel.abort(); process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', interrupt); }
-      return;
-    }
     const result = await sandbox.sandboxExec(sandboxOptions(flags), id, {
       command,
-      ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}),
-      ...(env ? { env: env as Record<string, string> } : {}),
+      ...(timeoutSeconds ? { timeoutSeconds } : {}),
       ...(flagValue(flags, 'cwd') ? { cwd: flagValue(flags, 'cwd') } : {}),
+      ...(env ? { env } : {}),
       ...(background ? { background: true } : {}),
     });
     output(result, flags.format as any);
@@ -815,25 +769,57 @@ export async function sandboxExec(args: string[], flags: Record<string, string>)
   } catch (error: any) { err('sandbox exec failed', error.message); }
 }
 
-export async function sandboxFile(args: string[], flags: Record<string, string>) {
-  help(flags, 'file');
-  validateFlags(flags, 'file', ['file', 'content', 'output', 'path', 'depth']);
-  const [action, id, remote] = args;
-  if (!action || !id) err('usage: xapi-to sandbox file <write|upload|read|download|list> <id> [remote-path]');
+export async function sandboxPs(args: string[], flags: Record<string, string>) {
+  help(flags, 'ps');
+  validateFlags(flags, 'ps');
+  const id = instanceId(args, 'usage: xapi-to sandbox ps <id>');
+  try {
+    const { commands } = await sandbox.sandboxCommands(sandboxOptions(flags), id);
+    output(commands, flags.format as any);
+  } catch (error: any) { err('sandbox ps failed', error.message); }
+}
+
+export async function sandboxLogs(args: string[], flags: Record<string, string>) {
+  help(flags, 'logs');
+  validateFlags(flags, 'logs', ['wait', ...POLL_FLAGS]);
+  const usage = 'usage: xapi-to sandbox logs <id> <command-id> [--wait]';
+  const id = instanceId(args, usage);
+  const commandId = instanceId(args.slice(1), usage);
+  const wait = booleanFlag(flags, 'wait');
+  const { timeoutMs, intervalMs } = waitSettings(flags);
+  const deadline = Date.now() + timeoutMs;
   const opts = sandboxOptions(flags);
   try {
-    if (action === 'upload') {
-      const local = flagValue(flags, 'file');
-      if (!remote || !local) err('usage: xapi-to sandbox file upload <id> <remote-path> --file <local>');
-      if (flagValue(flags, 'content')) err('file upload reads binary data from --file');
-      const abort = new AbortController(), interrupted = () => abort.abort();
-      process.once('SIGINT', interrupted); process.once('SIGTERM', interrupted);
-      const handle = await open(local, 'r');
-      const source = handle.createReadStream({ autoClose: false });
-      try { output(await sandbox.sandboxFileUpload(opts, id, remote, source, abort.signal), flags.format as any); }
-      finally { source.destroy(); await handle.close(); process.removeListener('SIGINT', interrupted); process.removeListener('SIGTERM', interrupted); }
-      return;
+    let state = await sandbox.sandboxCommand(opts, id, commandId);
+    while (wait && state.status === 'RUNNING' && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(intervalMs, Math.max(1, deadline - Date.now()))));
+      state = await sandbox.sandboxCommand(opts, id, commandId);
     }
+    output(state, flags.format as any);
+    if (wait) {
+      if (state.status === 'RUNNING') process.exitCode = 124;
+      else process.exitCode = sandboxResultExitCode(state) ?? (state.status === 'EXITED' ? 0 : 1);
+    }
+  } catch (error: any) { err('sandbox logs failed', error.message); }
+}
+
+export async function sandboxKill(args: string[], flags: Record<string, string>) {
+  help(flags, 'kill');
+  validateFlags(flags, 'kill');
+  const usage = 'usage: xapi-to sandbox kill <id> <command-id>';
+  const id = instanceId(args, usage);
+  const commandId = instanceId(args.slice(1), usage);
+  try { output(await sandbox.sandboxCommandKill(sandboxOptions(flags), id, commandId), flags.format as any); }
+  catch (error: any) { err('sandbox kill failed', error.message); }
+}
+
+export async function sandboxFile(args: string[], flags: Record<string, string>) {
+  help(flags, 'file');
+  validateFlags(flags, 'file', ['file', 'content', 'output', 'force', 'path', 'depth']);
+  const [action, id, remote] = args;
+  if (!action || !id) err('usage: xapi-to sandbox file <write|read|list> <id> [remote-path]');
+  const opts = sandboxOptions(flags);
+  try {
     if (action === 'write') {
       if (!remote) err('usage: xapi-to sandbox file write <id> <remote-path> (--file <local>|--content <text>)');
       const local = flagValue(flags, 'file');
@@ -845,65 +831,34 @@ export async function sandboxFile(args: string[], flags: Record<string, string>)
       output(await sandbox.sandboxFileWrite(opts, id, body), flags.format as any);
       return;
     }
-    if (action === 'download') {
-      if (!remote) err('usage: xapi-to sandbox file download <id> <remote-path> --output <local>');
-      const outputPath = flagValue(flags, 'output');
-      if (!outputPath) err('sandbox file download requires --output');
-      const target = resolve(outputPath);
-      const abort = new AbortController();
-      const interrupted = () => abort.abort();
-      process.once('SIGINT', interrupted);
-      process.once('SIGTERM', interrupted);
-      try {
-        const file = await open(target, 'wx');
-        let complete = false;
-        try {
-          let bytes = 0;
-          const stream = await sandbox.sandboxFileDownload(opts, id, remote, abort.signal);
-          const reader = stream.getReader();
-          const cancel = () => { void reader.cancel().catch(() => undefined); };
-          abort.signal.addEventListener('abort', cancel, { once: true });
-          try {
-            if (abort.signal.aborted) throw new Error('Download interrupted');
-            for (;;) {
-              const next = await reader.read(); if (next.done) break;
-              let offset = 0;
-              while (offset < next.value.length) {
-                const written = (await file.write(next.value, offset, next.value.length-offset)).bytesWritten;
-                if (!written) throw new Error('Local file write made no progress');
-                offset += written;
-              }
-              bytes += next.value.length;
-            }
-            if (abort.signal.aborted) throw new Error('Download interrupted');
-          } finally {
-            abort.signal.removeEventListener('abort', cancel);
-            await reader.cancel().catch(() => undefined); reader.releaseLock();
-          }
-          complete = true;
-          output({ output: target, bytes, path: remote }, flags.format as any);
-        } finally {
-          await file.close();
-          if (!complete) await rm(target, { force: true });
-        }
-      } finally {
-        process.removeListener('SIGINT', interrupted);
-        process.removeListener('SIGTERM', interrupted);
-      }
-      return;
-    }
     if (action === 'read') {
-      if (!remote) err('usage: xapi-to sandbox file read <id> <remote-path> [--output <local>]');
+      if (!remote) err('usage: xapi-to sandbox file read <id> <remote-path> [--output <local> [--force]]');
       const outputPath = flagValue(flags, 'output');
+      const force = booleanFlag(flags, 'force');
       const result = await sandbox.sandboxFileRead(opts, id, remote, outputPath ? 'base64' : 'utf8');
       if (!outputPath) { output(result, flags.format as any); return; }
       const target = resolve(outputPath);
-      const file = await open(target, 'wx'); let complete = false;
+      let file;
       try {
-        const data = result?.encoding === 'base64' ? Buffer.from(String(result.content || ''), 'base64') : Buffer.from(String(result?.content || ''), 'utf8');
-        await file.writeFile(data); complete = true;
+        file = await open(target, force ? 'w' : 'wx');
+      } catch (openError: any) {
+        if (openError?.code === 'EEXIST') {
+          throw new Error(`file already exists: ${target} (pass --force to overwrite)`);
+        }
+        throw openError;
+      }
+      let complete = false;
+      try {
+        const data = result?.encoding === 'base64'
+          ? Buffer.from(String(result.content || ''), 'base64')
+          : Buffer.from(String(result?.content || ''), 'utf8');
+        await file.writeFile(data);
+        complete = true;
         output({ output: target, bytes: data.length, path: remote }, flags.format as any);
-      } finally { await file.close(); if (!complete) await rm(target, { force: true }); }
+      } finally {
+        await file.close();
+        if (!complete && !force) await rm(target, { force: true });
+      }
       return;
     }
     if (action === 'list') {
@@ -927,46 +882,37 @@ export async function sandboxPort(args: string[], flags: Record<string, string>)
 
 export async function sandboxExtension(args: string[], flags: Record<string, string>) {
   help(flags, 'extension');
-  validateFlags(flags, 'extension', ['input', 'idempotency-key', 'stream']);
-  const id = instanceId(args, 'usage: xapi-to sandbox extension <id> <extension-id> --input <json>');
+  validateFlags(flags, 'extension', ['input', 'idempotency-key']);
+  const id = instanceId(args, 'usage: xapi-to sandbox extension <id> [extension-id] [--input <json>]');
   const extensionId = args[1];
-  if (!extensionId) err('usage: xapi-to sandbox extension <id> <extension-id> --input <json>');
+  if (!extensionId) {
+    if (flagValue(flags, 'input')) err('--input needs an extension ID: xapi-to sandbox extension <id> <extension-id> --input <json>');
+    try { output(await sandbox.sandboxExtensions(sandboxOptions(flags), id), flags.format as any); }
+    catch (error: any) { err('sandbox extension list failed', error.message); }
+    return;
+  }
   if (!/^[a-z0-9][a-z0-9._-]{0,119}$/i.test(extensionId)) err('invalid Sandbox extension id');
   const input = flagValue(flags, 'input') ? jsonObject(flagValue(flags, 'input')!, 'input') : {};
-  const streaming = booleanFlag(flags, 'stream');
-  if (streaming && !['cloudflare.terminal.open', 'cloudflare.process.log_stream', 'cloudflare.files.watch'].includes(extensionId))
-    err('--stream consumes terminal.open, process.log_stream or files.watch; other extensions return JSON');
   const clientIdempotencyKey = flagValue(flags, 'idempotency-key')
     || `cli:extension:${extensionId}:${randomUUID()}`;
-  let connectionReturned = false;
   try {
     const result = await sandbox.sandboxExtension(sandboxOptions(flags), id, extensionId, {
       input,
       idempotencyKey: clientIdempotencyKey,
     });
-    if (streaming) {
-      connectionReturned = true;
-      const native = result?.result?.result ?? result?.result;
-      if (typeof native?.url !== 'string') throw new Error('Extension did not return a connection URL');
-      if (native.protocol === 'CF_NATIVE_PTY_V1') await consumeCfTerminal(native.url);
-      else if (native.protocol === 'CF_PROCESS_LOG_SSE_V1') await consumeCfLogs(native.url);
-      else if (native.protocol === 'CF_FILE_WATCH_SSE_V1') await consumeCfFileEvents(native.url);
-      else throw new Error('Extension does not return a supported streaming protocol');
-    } else output({ ...result, clientIdempotencyKey }, flags.format as any);
+    output({ ...result, clientIdempotencyKey }, flags.format as any);
   } catch (error: any) {
     err('sandbox extension failed', {
       message: error.message,
       clientIdempotencyKey,
-      retry: connectionReturned
-        ? 'Open a new connection grant with a new idempotency key; reuse sessionId or log byte offsets. This does not replay the business command.'
-        : `Check status with xapi-to sandbox audit ${id} --kind operations. For an unconfirmed outcome, reconcile with --idempotency-key ${clientIdempotencyKey}. For confirmed FAILED, fix the upstream reason, then deliberately use a NEW idempotency key; the original key returns the original failure.`,
+      retry: `repeat with --idempotency-key ${clientIdempotencyKey}`,
     });
   }
 }
 
 export async function sandboxAudit(args: string[], flags: Record<string, string>) {
   help(flags, 'audit');
-  validateFlags(flags, 'audit', ['kind', 'page', 'page-size', 'billing-status']);
+  validateFlags(flags, 'audit', ['kind', 'page', 'page-size']);
   const id = instanceId(args, 'usage: xapi-to sandbox audit <id> [--kind operations]');
   const kind = flagValue(flags, 'kind') || 'operations';
   const allowed = ['operations', 'events', 'usageSegments', 'billingPeriods'];
@@ -974,29 +920,8 @@ export async function sandboxAudit(args: string[], flags: Record<string, string>
   const page = positiveInteger(flagValue(flags, 'page'), 'page') || 1;
   const pageSize = positiveInteger(flagValue(flags, 'page-size'), 'page-size') || 100;
   if (pageSize > 100) err('--page-size must be at most 100');
-  const billingStatus = flagValue(flags, 'billing-status');
-  if (billingStatus && !['settled', 'pending', 'all'].includes(billingStatus)) err('--billing-status must be settled, pending, or all');
-  try { output(await sandbox.sandboxAudit(sandboxOptions(flags), id, kind, page, pageSize, billingStatus), flags.format as any); }
+  try { output(await sandbox.sandboxAudit(sandboxOptions(flags), id, kind, page, pageSize), flags.format as any); }
   catch (error: any) { err('sandbox audit failed', error.message); }
-}
-
-export async function sandboxSnapshot(args: string[], flags: Record<string, string>) {
-  help(flags, 'snapshot');
-  validateFlags(flags, 'snapshot', ['idempotency-key']);
-  const id = instanceId(args, 'usage: xapi-to sandbox snapshot <id>');
-  const opts = sandboxOptions(flags);
-  const clientIdempotencyKey = flagValue(flags, 'idempotency-key') || `cli:snapshot:${randomUUID()}`;
-  try {
-    const operation = await sandbox.sandboxStateAction(opts, id, 'snapshot', {
-      idempotencyKey: clientIdempotencyKey,
-    });
-    output({ ...operation, clientIdempotencyKey }, flags.format as any);
-  } catch (error: any) {
-    err('sandbox snapshot failed', {
-      message: error.message, instanceId: id, clientIdempotencyKey,
-      recovery: { inspect: recoveryCommand(opts, 'get', id), retry: `repeat with --idempotency-key ${clientIdempotencyKey}` },
-    });
-  }
 }
 
 export async function sandboxState(
@@ -1022,10 +947,7 @@ export async function sandboxState(
     const wanted = action === 'suspend' ? ['SUSPENDED'] : action === 'resume' ? ['RUNNING'] : ['TERMINATED', 'FAILED'];
     const settings = waitSettings(flags);
     const detail = await sandbox.sandboxWait(opts, id, wanted, settings.timeoutMs, settings.intervalMs);
-    const confirmed = operation?.id && Array.isArray(detail.operations)
-      ? detail.operations.find((item: any) => item.id === operation.id)
-      : undefined;
-    output({ operation: confirmed || operation, sandbox: detail, clientIdempotencyKey }, flags.format as any);
+    output({ operation: latestOperation(detail, operation), sandbox: detail, clientIdempotencyKey }, flags.format as any);
   } catch (error: any) {
     err(`sandbox ${action} failed`, {
       message: error.message,
@@ -1066,7 +988,6 @@ export async function sandboxRun(args: string[], flags: Record<string, string>) 
   );
   let id: string | undefined;
   let failure: unknown;
-  let quote: any;
   let created: SandboxDetail | undefined;
   let ready: SandboxDetail | undefined;
   let result: unknown;
@@ -1085,15 +1006,8 @@ export async function sandboxRun(args: string[], flags: Record<string, string>) 
   process.once('SIGINT', interruptSigint);
   process.once('SIGTERM', interruptSigterm);
   try {
-    quote = await sandbox.sandboxQuote(
-      opts,
-      quoteBody({ ...flags, 'max-hourly-usd': maxHourly }, ['exec']),
-      waitAbort.signal,
-    );
-    if (!quote?.quoteId) throw new Error('quote response did not include quoteId');
-    throwIfInterrupted();
     created = await sandbox.sandboxCreate(opts, {
-      selection: { quoteId: quote.quoteId },
+      selection: quoteBody({ ...flags, 'max-hourly-usd': maxHourly }, ['exec']),
       metadata: { ...metadata, client: 'xapi-cli', command: 'sandbox run' },
       policy: { resumeOnAccess: false, ...limits },
       idempotencyKey,
@@ -1146,12 +1060,14 @@ export async function sandboxRun(args: string[], flags: Record<string, string>) 
     try { finalDetail = await sandbox.sandboxGet(opts, id); }
     catch (error: any) { finalReadError = error.message; }
   }
+  // The machine that really ran the command; a failover may have moved it.
+  const offering = (finalDetail ?? ready)?.offering as any;
   const summary = {
     instanceId: id,
     clientIdempotencyKey: idempotencyKey,
     provider: opts.provider || 'auto',
     // The full offering (resources, rate card) only on request; the name is enough to read a run.
-    offering: verbose ? quote?.offering : quote?.offering?.name ?? quote?.offering,
+    offering: verbose ? offering : offering?.name,
     ...(verbose
       ? { createdState: created?.observedState, readyState: ready?.observedState }
       : {}),
