@@ -47,7 +47,6 @@ import * as skillCmds from './commands/skill.ts';
 import * as workersCmds from './commands/workers.ts';
 const { OAUTH_HELP } = oauthCmds;
 import { parseArgs } from './args.ts';
-import { withHttpSession } from './client.ts';
 import { err } from './format.ts';
 
 // ── Help ──────────────────────────────────────────────────────────────────────
@@ -304,7 +303,6 @@ async function main() {
         case 'port': return sandboxCmds.sandboxPort(subRest, flags);
         case 'extension': return sandboxCmds.sandboxExtension(subRest, flags);
         case 'audit': return sandboxCmds.sandboxAudit(subRest, flags);
-        case 'snapshot': return sandboxCmds.sandboxSnapshot(subRest, flags);
         case 'suspend': return sandboxCmds.sandboxState('suspend', subRest, flags);
         case 'resume': return sandboxCmds.sandboxState('resume', subRest, flags);
         case 'terminate': return sandboxCmds.sandboxState('terminate', subRest, flags);
@@ -373,7 +371,7 @@ async function main() {
   }
 }
 
-withHttpSession(() => main()).catch(e => {
+main().catch(e => {
   console.error(JSON.stringify({ error: 'fatal', message: e.message }));
   process.exit(1);
 });
