@@ -23,7 +23,7 @@ describe('bundled xAPI Sandbox skill guide', () => {
   it('documents every user-facing Sandbox command family', () => {
     for (const command of [
       'offerings', 'quote', 'list', 'history', 'get', 'create', 'wait', 'exec',
-      'ps', 'logs', 'kill', 'file', 'port', 'extension', 'audit', 'suspend', 'resume', 'terminate', 'run',
+      'ps', 'logs', 'kill', 'file', 'port', 'extension', 'audit', 'suspend', 'resume', 'snapshot', 'terminate', 'run',
     ]) {
       expect(SANDBOX_HELP).toContain(command);
       expect(guide).toMatch(new RegExp(`sandbox (?:\\w+ )?${command}\\b`));

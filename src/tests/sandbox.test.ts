@@ -8,6 +8,7 @@ import * as format from '../format.ts';
 import * as sandboxClient from '../sandbox-client.ts';
 import {
   SANDBOX_HELP,
+  commandFrom,
   requirementsFromFlags,
   sandboxAudit,
   sandboxCreate,
@@ -19,8 +20,10 @@ import {
   sandboxOptions,
   sandboxResultExitCode,
   sandboxRun,
+  sandboxSnapshot,
   sandboxTableRows,
   sandboxWait,
+  shellQuoteToken,
 } from '../commands/sandbox.ts';
 
 describe('sandbox commands', () => {
@@ -46,13 +49,16 @@ describe('sandbox commands', () => {
     while (spies.length) spies.pop()!.mockRestore();
   });
 
-  it('advertises every adapter-backed provider in the top-level help', () => {
+  it('advertises only shipped providers in the top-level help', () => {
     for (const provider of [
-      'daytona', 'cf-edge', 'e2b', 'runpod', 'modal',
-      'vc-sandbox', 'fly', 'blaxel', 'cubesandbox',
+      'daytona', 'cf-edge', 'e2b', 'runpod', 'modal', 'vc-sandbox',
     ]) {
       expect(SANDBOX_HELP).toContain(provider);
     }
+    for (const unshipped of ['fly', 'blaxel', 'cubesandbox']) {
+      expect(SANDBOX_HELP).not.toContain(unshipped);
+    }
+    expect(SANDBOX_HELP).toContain('snapshot <id>');
   });
 
   it('maps resource and provider flags to safe client options and requirements', () => {
@@ -187,6 +193,38 @@ describe('sandbox commands', () => {
     );
   });
 
+  it('POSIX single-quotes multi-token positional commands while keeping --command and single-token scripts verbatim', async () => {
+    expect(shellQuoteToken('python3')).toBe('python3');
+    expect(shellQuoteToken('print(6 * 7)')).toBe("'print(6 * 7)'");
+    expect(shellQuoteToken("it's ok")).toBe("'it'\\''s ok'");
+    expect(shellQuoteToken('')).toBe("''");
+
+    expect(commandFrom(['python3', '-c', 'print(6 * 7)'], {}, 'usage'))
+      .toBe("python3 -c 'print(6 * 7)'");
+    expect(commandFrom(['echo', 'hello world', "a'b", ''], {}, 'usage'))
+      .toBe("echo 'hello world' 'a'\\''b' ''");
+    expect(commandFrom(['echo a && echo b'], {}, 'usage'))
+      .toBe('echo a && echo b');
+    expect(commandFrom(['ignored'], { command: 'echo "raw" && pwd' }, 'usage'))
+      .toBe('echo "raw" && pwd');
+
+    const execSpy = spyOn(sandboxClient, 'sandboxExec').mockResolvedValue({ exitCode: 0, stdout: '42\n' });
+    spies.push(execSpy);
+    await sandboxExec(['box-1', 'python3', '-c', 'print(6 * 7)'], {});
+    expect(execSpy).toHaveBeenCalledWith(
+      expect.any(Object),
+      'box-1',
+      { command: "python3 -c 'print(6 * 7)'", timeoutSeconds: 60 },
+    );
+
+    await sandboxExec(['box-1', 'echo a && echo b'], {});
+    expect(execSpy).toHaveBeenLastCalledWith(
+      expect.any(Object),
+      'box-1',
+      { command: 'echo a && echo b', timeoutSeconds: 60 },
+    );
+  });
+
   it('forwards cwd and explicit background execution', async () => {
     const execSpy = spyOn(sandboxClient, 'sandboxExec').mockResolvedValue({
       exitCode: 0,
@@ -301,32 +339,88 @@ describe('sandbox commands', () => {
     expect(auditSpy).not.toHaveBeenCalled();
   });
 
-  it('projects offerings into a concise Sandbox-specific table', () => {
-    expect(sandboxTableRows('offerings', [{
-      id: 'offering-1',
-      name: 'Daytona Small',
-      resources: { cpu: 1, memoryGiB: 1, volumeGiB: 3 },
-      capabilities: {
-        exec: true, backgroundExec: true, files: true, ports: true,
-        extensionIds: ['daytona.configure_idle'],
+  it('projects offerings into a sorted Sandbox-specific table with provider and snapshot columns', () => {
+    expect(sandboxTableRows('offerings', [
+      {
+        id: 'offering-gpu',
+        name: 'RunPod RTX 4090',
+        provider: { name: 'RunPod' },
+        resources: { cpu: 8, memoryGiB: 32, volumeGiB: 50, gpu: [{ count: 1, model: 'RTX 4090' }] },
+        capabilities: { exec: true, backgroundExec: true, files: true, ports: true, publicPorts: true, snapshot: false },
+        lifecycle: { suspension: { supported: true } },
+        billing: { estimatedHourlyUsdByState: { RUNNING: '0.85100004' } },
       },
-      lifecycle: { suspension: { supported: true } },
-      billing: { estimatedHourlyUsdByState: { RUNNING: '0.07693488' } },
-    }])).toEqual([{
-      id: 'offering-1',
-      name: 'Daytona Small',
-      cpu: 1,
-      memoryGiB: 1,
-      volumeGiB: 3,
-      gpu: '',
-      exec: 'yes',
-      background: 'yes',
-      files: 'yes',
-      ports: 'yes',
-      suspend: 'yes',
-      hourlyUsd: '0.07693488',
-      extensions: 'daytona.configure_idle',
-    }]);
+      {
+        id: 'offering-unpriced',
+        name: 'Custom',
+        capabilities: { exec: true },
+        lifecycle: { suspension: { supported: false } },
+      },
+      {
+        id: 'offering-1',
+        name: 'Daytona Small',
+        provider: { name: 'Daytona' },
+        resources: { cpu: 1, memoryGiB: 1, volumeGiB: 3 },
+        capabilities: {
+          exec: true, backgroundExec: true, files: true, ports: true, snapshot: true,
+          extensionIds: ['daytona.configure_idle'],
+        },
+        lifecycle: { suspension: { supported: true } },
+        billing: { estimatedHourlyUsdByState: { RUNNING: '0.07693488' } },
+      },
+    ])).toEqual([
+      {
+        id: 'offering-1',
+        name: 'Daytona Small',
+        provider: 'Daytona',
+        cpu: 1,
+        memoryGiB: 1,
+        volumeGiB: 3,
+        gpu: '',
+        exec: 'yes',
+        background: 'yes',
+        files: 'yes',
+        ports: 'yes',
+        snapshot: 'yes',
+        suspend: 'yes',
+        hourlyUsd: '0.07693488',
+        extensions: 'daytona.configure_idle',
+      },
+      {
+        id: 'offering-gpu',
+        name: 'RunPod RTX 4090',
+        provider: 'RunPod',
+        cpu: 8,
+        memoryGiB: 32,
+        volumeGiB: 50,
+        gpu: '1x RTX 4090',
+        exec: 'yes',
+        background: 'yes',
+        files: 'yes',
+        ports: 'public',
+        snapshot: 'no',
+        suspend: 'yes',
+        hourlyUsd: '0.85100004',
+        extensions: '',
+      },
+      {
+        id: 'offering-unpriced',
+        name: 'Custom',
+        provider: '',
+        cpu: undefined,
+        memoryGiB: undefined,
+        volumeGiB: undefined,
+        gpu: '',
+        exec: 'yes',
+        background: '',
+        files: '',
+        ports: '',
+        snapshot: '',
+        suspend: 'no',
+        hourlyUsd: undefined,
+        extensions: '',
+      },
+    ]);
   });
 
   it('shows the backend termination reason in instance and run table output', () => {
@@ -481,6 +575,161 @@ describe('sandbox commands', () => {
       finalState: 'RUNNING',
       cleanup: expect.objectContaining({ kept: true }),
     }), undefined);
+  });
+
+  it('run omits the 0.20 CPU price ceiling when requesting a GPU unless --max-hourly-usd is explicit', async () => {
+    const mocked = mockSuccessfulRun();
+    await sandboxRun([], { 'gpu-count': '1', command: 'nvidia-smi' });
+    const selectionWithoutCap = mocked.createSpy.mock.calls[0]?.[1]?.selection as Record<string, unknown>;
+    expect(selectionWithoutCap).toEqual({
+      requirements: { capabilities: ['exec'], gpu: { count: 1 } },
+    });
+    expect('maxEstimatedHourlyUsd' in selectionWithoutCap).toBe(false);
+
+    mocked.createSpy.mockClear();
+    mocked.waitSpy
+      .mockResolvedValueOnce({ id: 'box-1', observedState: 'RUNNING' })
+      .mockResolvedValueOnce({ id: 'box-1', observedState: 'TERMINATED', totalCost: '0.001' });
+    mocked.getSpy
+      .mockResolvedValueOnce({ id: 'box-1', observedState: 'RUNNING' })
+      .mockResolvedValueOnce({ id: 'box-1', observedState: 'TERMINATED', totalCost: '0.001' });
+    await sandboxRun([], { capabilities: 'exec,gpu', command: 'nvidia-smi' });
+    expect(mocked.createSpy.mock.calls[0]?.[1]?.selection).toEqual({
+      requirements: { capabilities: ['exec', 'gpu'] },
+    });
+
+    mocked.createSpy.mockClear();
+    mocked.waitSpy
+      .mockResolvedValueOnce({ id: 'box-1', observedState: 'RUNNING' })
+      .mockResolvedValueOnce({ id: 'box-1', observedState: 'TERMINATED', totalCost: '0.001' });
+    mocked.getSpy
+      .mockResolvedValueOnce({ id: 'box-1', observedState: 'RUNNING' })
+      .mockResolvedValueOnce({ id: 'box-1', observedState: 'TERMINATED', totalCost: '0.001' });
+    await sandboxRun([], { 'gpu-count': '1', 'max-hourly-usd': '1.50', command: 'nvidia-smi' });
+    expect(mocked.createSpy.mock.calls[0]?.[1]?.selection).toEqual({
+      requirements: { capabilities: ['exec'], gpu: { count: 1 } },
+      maxEstimatedHourlyUsd: '1.50000000',
+    });
+  });
+
+  it('run resolves provider name instead of auto in JSON output', async () => {
+    const mocked = mockSuccessfulRun();
+    mocked.getSpy.mockReset();
+    mocked.getSpy
+      .mockResolvedValueOnce({ id: 'box-1', observedState: 'RUNNING' })
+      .mockResolvedValueOnce({
+        id: 'box-1',
+        observedState: 'TERMINATED',
+        totalCost: '0.001',
+        offering: { name: 'Daytona Small', provider: { name: 'Daytona' } },
+      });
+    await sandboxRun([], { command: 'echo ok' });
+    expect(outputSpy).toHaveBeenCalledWith(expect.objectContaining({
+      instanceId: 'box-1',
+      provider: 'Daytona',
+      offering: 'Daytona Small',
+    }), undefined);
+  });
+
+  it('run forwards --env, quotes positional commands, resolves provider name, and prints stdout/stderr in table mode', async () => {
+    const createSpy = spyOn(sandboxClient, 'sandboxCreate').mockResolvedValue({
+      id: 'box-run-1', observedState: 'PROVISIONING',
+    });
+    const waitSpy = spyOn(sandboxClient, 'sandboxWait')
+      .mockResolvedValueOnce({
+        id: 'box-run-1',
+        observedState: 'RUNNING',
+        offering: { name: 'Daytona Small', provider: { name: 'Daytona' } },
+      })
+      .mockResolvedValueOnce({
+        id: 'box-run-1',
+        observedState: 'TERMINATED',
+        terminationReason: 'USER_REQUESTED',
+        totalCost: '0.0002',
+      });
+    const execSpy = spyOn(sandboxClient, 'sandboxExec').mockResolvedValue({
+      exitCode: 0, stdout: '42\n', stderr: 'warn line',
+    });
+    const getSpy = spyOn(sandboxClient, 'sandboxGet')
+      .mockResolvedValueOnce({ id: 'box-run-1', observedState: 'RUNNING' })
+      .mockResolvedValueOnce({
+        id: 'box-run-1',
+        observedState: 'TERMINATED',
+        terminationReason: 'USER_REQUESTED',
+        totalCost: '0.0002',
+        offering: { name: 'Daytona Small', provider: { name: 'Daytona' } },
+      });
+    const stateSpy = spyOn(sandboxClient, 'sandboxStateAction').mockResolvedValue({ status: 'RUNNING' });
+    const stdoutSpy = spyOn(process.stdout, 'write').mockImplementation((() => true) as any);
+    spies.push(createSpy, waitSpy, execSpy, getSpy, stateSpy, stdoutSpy);
+
+    await sandboxRun(['python3', '-c', 'print(6 * 7)'], {
+      env: '{"ANSWER":42,"GREETING":"hi there"}',
+      format: 'table',
+    });
+
+    expect(execSpy).toHaveBeenCalledWith(
+      expect.any(Object),
+      'box-run-1',
+      expect.objectContaining({
+        command: "python3 -c 'print(6 * 7)'",
+        env: { ANSWER: '42', GREETING: 'hi there' },
+      }),
+      expect.any(Object),
+    );
+    expect(outputSpy).toHaveBeenCalledWith(
+      [expect.objectContaining({
+        instanceId: 'box-run-1',
+        provider: 'Daytona',
+        offering: 'Daytona Small',
+        exitCode: 0,
+      })],
+      'table',
+    );
+    const written = stdoutSpy.mock.calls.map((call: any[]) => String(call[0])).join('');
+    expect(written).toContain('\nstdout:\n42\n');
+    expect(written).toContain('\nstderr:\nwarn line\n');
+  });
+
+  it('run rejects invalid --env names before creating a billable sandbox', async () => {
+    const createSpy = spyOn(sandboxClient, 'sandboxCreate').mockResolvedValue({ id: 'never' });
+    spies.push(createSpy);
+    await expect(sandboxRun([], { command: 'true', env: '{"BAD KEY":"1"}' })).rejects.toThrow('err called');
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it('creates snapshots and formats both JSON and table outputs', async () => {
+    const snapSpy = spyOn(sandboxClient, 'sandboxSnapshot').mockResolvedValue({
+      id: 'op-snap-1',
+      type: 'EXTENSION',
+      status: 'SUCCEEDED',
+      result: { snapshotId: 'snap-abc', name: 'snap-daytona-1' },
+      completedAt: '2026-12-25T12:00:00.000Z',
+    });
+    spies.push(snapSpy);
+
+    await sandboxSnapshot(['box-1'], { 'idempotency-key': 'snap-key-1' });
+    expect(snapSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ sandboxHost: 'sandbox.test.xapi.to' }),
+      'box-1',
+      { idempotencyKey: 'snap-key-1' },
+    );
+    expect(outputSpy).toHaveBeenCalledWith(expect.objectContaining({
+      id: 'op-snap-1',
+      status: 'SUCCEEDED',
+      result: { snapshotId: 'snap-abc', name: 'snap-daytona-1' },
+      clientIdempotencyKey: 'snap-key-1',
+    }), undefined);
+
+    outputSpy.mockClear();
+    await sandboxSnapshot(['box-1'], { 'idempotency-key': 'snap-key-2', format: 'table' });
+    expect(outputSpy).toHaveBeenCalledWith([{
+      operationId: 'op-snap-1',
+      status: 'SUCCEEDED',
+      snapshotId: 'snap-abc',
+      name: 'snap-daytona-1',
+      completedAt: '2026-12-25T12:00:00.000Z',
+    }], 'table');
   });
 
   it('normalizes remote non-zero exit codes for the local process', () => {

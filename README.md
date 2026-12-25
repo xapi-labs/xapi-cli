@@ -374,21 +374,23 @@ already pass these fields; no HTTP/2 CLI client or flag is required.
 
 Sandbox commands provide an AI-friendly cloud computer lifecycle. The fastest
 safe path is `sandbox run`: it quotes by capabilities, applies a default
-`$0.20/hour` ceiling, creates an instance, waits for `RUNNING`, executes the
-command, and terminates in `finally` even when execution fails.
+`$0.20/hour` ceiling for CPU runs (omitted automatically when requesting a GPU
+unless `--max-hourly-usd` is passed), creates an instance, waits for `RUNNING`,
+executes the command, and terminates in `finally` even when execution fails.
 
 ```bash
 # One-shot execution with automatic cleanup
 xapi-to sandbox run --command 'python3 -c "print(6 * 7)"'
 
-# Arguments after a bare -- are joined as the remote command
-xapi-to sandbox run -- node --version
+# Arguments after a bare -- are POSIX shell-quoted automatically
+xapi-to sandbox run -- python3 -c "print(6 * 7)"
 
-# Pin a provider and request specific capabilities/resources
+# Pass environment variables and pin a provider/resources
 xapi-to sandbox run \
   --provider cf-edge \
   --capabilities exec,files,ports \
   --cpu 1 --memory 1 \
+  --env '{"APP_ENV":"ci"}' \
   --command 'pwd'
 
 # Inspect selection before spending anything
@@ -411,6 +413,7 @@ xapi-to sandbox audit <id> --kind operations
 xapi-to sandbox history --state HISTORY --page-size 20
 xapi-to sandbox suspend <id>
 xapi-to sandbox resume <id>
+xapi-to sandbox snapshot <id>
 xapi-to sandbox terminate <id>
 ```
 
