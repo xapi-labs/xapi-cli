@@ -99,8 +99,8 @@ COMMANDS
 
   sandbox <command>                  Managed cloud sandbox lifecycle
     run --command <shell>            Quote, create, execute, and auto-terminate
-    offerings|quote|list|history|get|create|wait|exec
-    file|port|extension|audit|suspend|resume|terminate
+    offerings|quote|list|history|get|create|wait|exec|ps|logs|kill
+    file|port|extension|audit|suspend|resume|snapshot|terminate
     Run "xapi-to sandbox --help" for selection and safety flags
 
   provider <command>                 Manage provider services, releases, metrics, events, and linked skills

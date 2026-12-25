@@ -240,4 +240,33 @@ describe('sandbox client', () => {
       stderrSpy.mockRestore();
     }
   });
+
+  it('matches transitional lifecyclePhase values and surfaces FAILED/TIMED_OUT operation errors', async () => {
+    fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
+      id: 'box-suspending',
+      observedState: 'RUNNING',
+      lifecyclePhase: 'SUSPENDING',
+    }), { status: 200, headers: { 'content-type': 'application/json' } })) as any;
+    const matched = await client.sandboxWait(
+      { sandboxHost: 'sandbox.test.xapi.to', apiKey: 'sk-test' },
+      'box-suspending',
+      ['SUSPENDING'],
+      500,
+      10,
+    );
+    expect(matched.id).toBe('box-suspending');
+
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({
+      id: 'box-failed',
+      observedState: 'FAILED',
+      operations: [{ type: 'CREATE', status: 'TIMED_OUT', error: 'Upstream quota exhausted' }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    await expect(client.sandboxWait(
+      { sandboxHost: 'sandbox.test.xapi.to', apiKey: 'sk-test' },
+      'box-failed',
+      ['RUNNING'],
+      500,
+      10,
+    )).rejects.toThrow(/CREATE TIMED_OUT: Upstream quota exhausted/);
+  });
 });

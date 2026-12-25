@@ -301,10 +301,10 @@ export async function sandboxWait(
   else signal?.addEventListener('abort', abortFromCaller, { once: true });
   let last: SandboxDetail | undefined;
   let lastReportedError: string | undefined;
-  const latestPendingError = (detail?: SandboxDetail): string | undefined => {
+  const latestOpError = (detail?: SandboxDetail, statuses = ['PENDING', 'RUNNING']): string | undefined => {
     const ops = Array.isArray((detail as any)?.operations) ? (detail as any).operations : [];
     for (const op of ops) {
-      if (op && ['PENDING', 'RUNNING'].includes(String(op.status)) && typeof op.error === 'string' && op.error.trim()) {
+      if (op && statuses.includes(String(op.status)) && typeof op.error === 'string' && op.error.trim()) {
         return `${op.type || 'OP'} ${op.status}: ${op.error.trim()}`;
       }
     }
@@ -324,12 +324,18 @@ export async function sandboxWait(
       }
       if (Date.now() >= deadline) break;
       const state = String(last.observedState || '');
-      if (wanted.includes(state)) return last;
+      const phase = String((last as any).lifecyclePhase || '');
+      if (wanted.includes(state) || (phase && wanted.includes(phase))) return last;
       if (['FAILED', 'TERMINATED'].includes(state) && !wanted.includes(state)) {
-        throw new Error(`sandbox ${id} entered ${state} while waiting for ${wanted.join(' or ')}` +
-          (last.terminationReason ? ` (termination reason: ${last.terminationReason})` : ''));
+        const failedDetail = latestOpError(last, ['FAILED', 'TIMED_OUT', 'CANCELLED']);
+        const reason = last.terminationReason
+          ? ` (termination reason: ${last.terminationReason})`
+          : failedDetail
+            ? ` (${failedDetail})`
+            : '';
+        throw new Error(`sandbox ${id} entered ${state} while waiting for ${wanted.join(' or ')}${reason}`);
       }
-      const pendingError = latestPendingError(last);
+      const pendingError = latestOpError(last);
       if (pendingError && pendingError !== lastReportedError) {
         lastReportedError = pendingError;
         process.stderr.write(`[sandbox wait] ${id} state=${state} (${pendingError})\n`);
@@ -348,7 +354,7 @@ export async function sandboxWait(
     clearTimeout(deadlineTimer);
     signal?.removeEventListener('abort', abortFromCaller);
   }
-  const finalError = latestPendingError(last) || lastReportedError;
+  const finalError = latestOpError(last) || lastReportedError;
   throw new Error(
     `sandbox ${id} did not enter ${wanted.join(' or ')} within ${timeoutMs}ms` +
     ` (last state: ${last?.observedState || 'unknown'}` +
