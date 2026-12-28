@@ -11,7 +11,7 @@ Use the `xapi` CLI to access real-time external data and services. Normal comman
 
 ## Setup
 
-Run `npx xapi-to <command>` or use an installed `xapi-to`. In the xAPI Console, create a Caller or Developer key with the required resource scope. Check visible resources with `npx xapi-to provider list --format table` or `npx xapi-to workers list --format table`. Use `npx xapi-to config health` for connectivity.
+Run `npx xapi-to <command>` or use an installed `xapi-to`. In the xAPI Console, create a Caller or Developer key with the required resource scope. Check visible resources with `npx xapi-to provider list --format table` or `npx xapi-to workers list --format table`. Use `npx xapi-to config health` for connectivity. For authorized administrator balance reads only, see [guides/admin-balance.md](guides/admin-balance.md). Never automate adjustments or reversals.
 
 ### Local key profiles
 
