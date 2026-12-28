@@ -9,6 +9,7 @@ Complete guide for Twitter operations via xAPI — reading data, downloading twe
 - [Read Twitter data](#reading-twitter-data-no-oauth-needed)
 - [Download a tweet video](#download-a-tweet-video)
 - [Post and mutate with OAuth](#posting-tweets-oauth-required)
+- [Check media upload status](#check-media-upload-status)
 - [Common workflows](#common-workflows)
 - [Pagination reference](#pagination-reference)
 - [API reference](#api-reference)
@@ -28,8 +29,8 @@ upstream success, P50) before choosing one:
   GraphQL payloads. `twitter.graphql_*` belongs to the third-party Twitter API
   service, not to the built-in `twitter.*` capabilities, and its `variables`
   input is a JSON-encoded string.
-- X API v2 (`x-official.*`): the official API, needed for writes (see
-  Posting Tweets below).
+- X API v2 (`x-official.*`) handles writes and checks the processing status
+  of uploaded media. Both require the user's X authorization.
 
 Response shapes differ between these services, so read each one's `get`
 output before parsing its result.
@@ -227,6 +228,30 @@ npx xapi-to call x-official.2_tweets --method POST \
 
 **Character limit:** 280 characters (140 CJK characters). Each CJK character counts as 2.
 
+### Check media upload status
+
+Use the API key bound to the uploader's **Twitter Write** OAuth account.
+On `/2/media/upload`, GET checks status and is currently free on xAPI.
+POST uploads media and is billed separately. Check the current GET price
+with `get` before polling.
+
+When upload or finalize returns `data.processing_info` in the X response,
+read its `state` before sending another request. For `pending` or `in_progress`,
+wait `check_after_secs` seconds, then run one check. Replace the sample
+`media_id` with the upload's `data.id` as a string. The query parameter
+`command` is optional and accepts only `STATUS`.
+
+```bash
+npx xapi-to get x-official.2_media_upload --method GET
+npx xapi-to call x-official.2_media_upload --method GET \
+  --input '{"params":{"media_id":"1146654567674912769","command":"STATUS"}}'
+```
+
+Use the latest processing state and delay for each subsequent GET. Set a
+timeout and stop on errors or an unknown state. On `failed`, report the
+processing error. On `succeeded`, the ID is ready for `body.media.media_ids`
+in an authorized post. Never retry the upload or finalize just to check status.
+
 ### Reply to a tweet
 
 ```bash
@@ -304,6 +329,8 @@ Omit `cursor` for the first page. Stop when the relevant bottom cursor is absent
 | `twitter.followers` | — | Get user's followers |
 | `twitter.following` | — | Get user's following |
 | `twitter.retweeters` | — | Get tweet retweeters |
+| `x-official.2_media_upload` | GET | Check media upload status with Twitter Write OAuth |
+| `x-official.2_media_upload` | POST | Upload media |
 | `x-official.2_tweets` | POST | Post a tweet |
 | `x-official.2_tweets_id` | DELETE | Delete a tweet |
 | `x-official.2_users_id_likes` | POST | Like a tweet |

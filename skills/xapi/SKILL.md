@@ -157,16 +157,15 @@ npx xapi-to call ai.text.chat.fast \
 
 ### Multi-method endpoints
 
-Some APIs have multiple HTTP methods on the same path (e.g. GET and POST on `/2/tweets`). Use `--method` to select which one:
+For X media, `GET /2/media/upload` checks processing status and `POST /2/media/upload` uploads a file. Select the method explicitly to inspect the right inputs and price.
 
 ```bash
-# get returns an array when multiple methods exist
-npx xapi-to get x-official.2_tweets
-npx xapi-to get x-official.2_tweets --method POST
-
-# When more than one method exists, select one explicitly
-npx xapi-to call x-official.2_tweets --method POST --input '{"body":{"text":"Hello!"}}'
+npx xapi-to get x-official.2_media_upload
+npx xapi-to get x-official.2_media_upload --method GET
+npx xapi-to get x-official.2_media_upload --method POST
 ```
+
+With multiple methods, `get` returns an array. Specify `--method` on both `get` and `call`. See [Check media upload status](guides/twitter.md#check-media-upload-status) for OAuth and polling.
 
 ## Built-in APIs — Quick Reference
 
@@ -371,7 +370,7 @@ The CLI retries idempotent metadata reads and `task poll` for transient timeouts
 When the user's task involves these workflows, read the corresponding guide file for detailed instructions:
 
 - **`guides/choosing.md`** — choosing between similar services (30-day stats, price cards, capability routes) and reading a call's cost and receipts.
-- **`guides/twitter.md`** — Twitter/X (推特): read and paginate tweets/replies/media, download the highest-quality MP4 from a video tweet, advanced search, read long-form X Articles directly from `tweet_detail`, post tweets, reply, quote, like, retweet, OAuth binding
+- **`guides/twitter.md`** — Twitter/X (推特): read and paginate tweets/replies/media, download the highest-quality MP4 from a video tweet, advanced search, read long-form X Articles directly from `tweet_detail`, check media upload status, post tweets, reply, quote, like, retweet, OAuth binding
 - **`guides/reddit.md`** — Reddit: user profiles, posts, comments, subreddit feeds, popular/news/games feeds, trending, search
 - **`guides/linkedin.md`** — LinkedIn (领英): person profiles with career history, company pages, posts & comments, job search & job detail — every endpoint but job search is addressed by an ordinary LinkedIn page URL, and post comments need a numeric `urn` alongside `url`. **Read this guide before summarizing anyone's background:** `get__user__profile` returns `experience: null` / `education: null` for ordinary (non-creator) profiles because it reads the logged-out page, and the guide gives the fallback that recovers the real career history
 - **`guides/tiktok.md`** — TikTok: user profiles, videos, comments, search, hashtags, music, live rooms, feed
