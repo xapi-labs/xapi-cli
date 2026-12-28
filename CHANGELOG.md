@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.10](https://github.com/xapi-labs/xapi-cli/compare/v0.3.9...v0.3.10) (2026-12-28)
+
+
+### Features
+
+* **skill:** guide agents through X media upload status checks ([#136](https://github.com/xapi-labs/xapi-cli/issues/136)) ([f59a763](https://github.com/xapi-labs/xapi-cli/commit/f59a763c05ffa005d1ebccf369a3a91884e387c5))
+
 ## [0.3.9](https://github.com/xapi-labs/xapi-cli/compare/v0.3.8...v0.3.9) (2026-12-24)
 
 
